@@ -6,6 +6,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **Suspend works again on platform 3.0 (Dione)** — `Helper::suspendHostedaiTeam()`, `unsuspendHostedaiTeam()` and `terminateHostedaiTeam()` passed `''` as the request data. `curlCall()` json-encodes any non-empty-looking value (`count((array) '')` is 1), so these calls sent the body `""` — a JSON string, not an empty body. Platform 2.5 ignored it; the Dione user API parses the suspend body and refuses `""` with HTTP 400 code `12530014`, so a team was never suspended (non-payment, zero wallet balance) and unsuspend then failed with "team is already active". The three calls now pass `null`, which sends an empty body. Verified on the sandbox against a Dione panel: the module test suite went from 72 passed / 6 failed to 77 passed / 1 failed (the remaining failure is an unrelated expired test token), the same result as against platform 2.5.
+
 ## [2.4.4] - 2026-08-10
 
 ### Fixed

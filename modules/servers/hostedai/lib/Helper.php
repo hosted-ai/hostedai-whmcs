@@ -169,7 +169,9 @@ class Helper
     {
         try {
             $endPoint = 'team/' . $teamid . '/suspend';
-            $curlResponse = $this->curlCall("POST", "suspendHostedaiTeam", $endPoint, '');
+            // null, not '': curlCall json-encodes '' into the body "" (a JSON string), which the
+            // Dione user API refuses with 400 12530014. With null the body is empty.
+            $curlResponse = $this->curlCall("POST", "suspendHostedaiTeam", $endPoint, null);
 
             return $curlResponse;
         } catch (Exception $e) {
@@ -183,7 +185,7 @@ class Helper
     {
         try {
             $endPoint = 'team/' . $teamid . '/unsuspend';
-            $curlResponse = $this->curlCall("POST", "unsuspendHostedaiTeam", $endPoint, '');
+            $curlResponse = $this->curlCall("POST", "unsuspendHostedaiTeam", $endPoint, null);
 
             return $curlResponse;
         } catch (Exception $e) {
@@ -197,7 +199,7 @@ class Helper
     {
         try {
             $endPoint = 'team/' . $teamid;
-            $curlResponse = $this->curlCall("DELETE", "terminateHostedaiTeam", $endPoint, '');
+            $curlResponse = $this->curlCall("DELETE", "terminateHostedaiTeam", $endPoint, null);
 
             return $curlResponse;
         } catch (Exception $e) {
