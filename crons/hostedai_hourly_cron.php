@@ -10,6 +10,14 @@ if (PHP_SAPI !== 'cli') {
     exit('Forbidden');
 }
 
+// Never as root: WHMCS bootstrap code is writable by the web/site user, so a root cron
+// would turn any WHMCS compromise into root. Run it as the WHMCS site user.
+if (function_exists('posix_geteuid') && posix_geteuid() === 0 && getenv('HOSTEDAI_ALLOW_ROOT') !== '1') {
+    fwrite(STDERR, "hostedai cron: refusing to run as root. Run it as the WHMCS site user "
+        . "(e.g. runuser -u <site-user> -- php " . __FILE__ . "). See README, \"Cron jobs\".\n");
+    exit(1);
+}
+
 $whmcspath = "";
 if (file_exists(dirname(__FILE__) . "/config.php"))
     require_once dirname(__FILE__) . "/config.php";
@@ -50,21 +58,7 @@ function hostedaiHelperForService($sid)
 // world-writable /tmp path, so another local user cannot pre-create/squat the file and
 // silently stall billing. A failure to OPEN the lock is treated as an error (loud,
 // non-zero exit) — only a genuinely held lock is a quiet "already running" exit.
-$lockDir = sys_get_temp_dir() . '/hostedai-' . substr(md5(__DIR__), 0, 12);
-if (!is_dir($lockDir)) {
-    @mkdir($lockDir, 0700, true);
-}
-$lockFile = $lockDir . '/hourly_cron.lock';
-$lockFd   = fopen($lockFile, 'c');
-if (!$lockFd) {
-    logActivity('HostedAI Hourly Cron: ERROR — cannot open lock file ' . $lockFile . '; aborting to avoid unguarded billing.');
-    exit(1);
-}
-if (!flock($lockFd, LOCK_EX | LOCK_NB)) {
-    logActivity('HostedAI Hourly Cron: another instance is running, exiting.');
-    fclose($lockFd);
-    exit(0);
-}
+$lockFd = Helper::acquireCronLock('hourly_cron', 'HostedAI Hourly Cron');
 
 try {
     logActivity("HostedAI Hourly Cron started on " . date('Y-m-d H:i:s'));

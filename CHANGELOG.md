@@ -15,6 +15,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Login tokens and password fields are masked in the WHMCS module log.
 - `error.tpl` and the `manage.tpl` attributes are escaped. The client-area error page shows generic text instead of the exception message.
 
+- **Crons refuse to run as root.** `hostedai_cron.php` and `hostedai_hourly_cron.php` exit with an error when started as root: they load WHMCS code that the web user can modify, so a root cron turned any WHMCS compromise into root. **Upgrade step:** run both crons as the WHMCS site user (see README, "Cron jobs"); `HOSTEDAI_ALLOW_ROOT=1` overrides this, but do not use it in production.
+- The cron lock directory must be a private (0700) directory owned by the cron user, otherwise the cron aborts; another local user can no longer pre-create it to stop billing. The monthly cron now takes its own lock, so overlapping runs (a Plesk task and a system cron) cannot raise duplicate invoices.
+- `deploy.sh` now really backs up the files it replaces (it reported every file as "new" when the docroot was not readable without sudo) and sets their owner to the WHMCS site user.
+
 ### Fixed
 - **A failed suspend left the team running and unbilled.** Both crons set `suspended_reason` and logged "Suspended" even when `ModuleSuspend` failed. For prepaid services, `balance_zero` then stopped hourly billing while the team kept running, and the suspend was never retried. Both crons now record a suspend or terminate only after it succeeds; a failure is logged and retried on the next run. The `InvoicePaid` hook keeps `balance_zero` when `ModuleUnsuspend` fails, so the next payment retries.
 

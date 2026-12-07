@@ -167,6 +167,20 @@ You will need to set up a custom cron job to generate bills and create invoices,
 For example:
 0 0 * * * /usr/bin/php8.3 /var/www/clients/client1/web1/web/crons/hostedai_cron.php
 
+> **Cron jobs must not run as root.** Run both crons as the WHMCS site user (the owner of
+> `init.php`), e.g. in that user's crontab or a Plesk/cPanel scheduled task. From the
+> root crontab, drop privileges explicitly:
+>
+> ```plaintext
+> 0 * * * * runuser -u <site-user> -- /usr/bin/php8.3 <whmcs>/crons/hostedai_hourly_cron.php >> /var/log/hostedai/hourly.log 2>&1
+> 0 0 1 * * runuser -u <site-user> -- /usr/bin/php8.3 <whmcs>/crons/hostedai_cron.php >> /var/log/hostedai/monthly.log 2>&1
+> ```
+>
+> Both scripts exit with an error when started as root (the WHMCS code they load is
+> writable by the web user, so a root cron turns any WHMCS compromise into root). Write
+> logs to a root-owned directory such as `/var/log/hostedai`, not `/tmp`. The module files
+> should belong to the site user, not to the web-server user (`www-data`).
+
 > **PHP version for the cron:** use a CLI PHP your WHMCS supports, with the ionCube
 > Loader enabled for CLI. **WHMCS 9.0 requires PHP 8.2+** (8.2/8.3/8.4) and does **not**
 > run on 8.1 — a cron on the wrong version fails silently with an ionCube error. See the

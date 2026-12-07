@@ -112,7 +112,7 @@ while IFS= read -r BACKUP_FILE; do
     fi
     REMOTE_FILE="${REMOTE_ROOT}/${RELATIVE}"
     echo -n "  restore ${RELATIVE} ... "
-    ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo cp '${BACKUP_FILE}' '${REMOTE_FILE}' && echo ok"
+    ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo cp '${BACKUP_FILE}' '${REMOTE_FILE}' && sudo chown \$(sudo stat -c '%U:%G' '${REMOTE_ROOT}/init.php') '${REMOTE_FILE}' && echo ok"
 done <<< "${BACKUP_FILES}"
 
 # ── Restore .last_deployed to the hash deployed before this rollback ───────

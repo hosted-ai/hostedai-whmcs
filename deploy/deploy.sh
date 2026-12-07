@@ -141,6 +141,14 @@ echo "╚═══════════════════════�
 # Create backup and tmp dirs in one round-trip
 ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "mkdir -p ${BACKUP_DIR} ${TMP_DIR}"
 
+# Deployed files belong to the WHMCS site user (owner of init.php), never to the web server
+# user: crons run the module code, so it must not be writable by www-data.
+SITE_OWNER=$(ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo stat -c '%U:%G' ${REMOTE_ROOT}/init.php")
+if [[ -z "${SITE_OWNER}" || "${SITE_OWNER}" == root:* ]]; then
+    echo "Error: could not determine the WHMCS site owner from ${REMOTE_ROOT}/init.php (got '${SITE_OWNER}')" >&2
+    exit 1
+fi
+
 for FILE in "${FILES[@]}"; do
     if [ ! -f "${FILE}" ]; then
         echo "  SKIP   ${FILE} (not found locally)"
@@ -154,7 +162,9 @@ for FILE in "${FILES[@]}"; do
     # Backup — distinguish "new file" from actual errors.
     # If the remote file exists and backup fails (disk full, perms), abort loudly.
     echo -n "  backup ${FILE} ... "
-    if ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "test -f ${REMOTE_FILE}"; then
+    # sudo: the WHMCS docroot is usually not readable by the deploy user, and a plain
+    # `test -f` then reported every file as "new" and skipped the backup.
+    if ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo test -f ${REMOTE_FILE}"; then
         ssh "${SSH_OPTS[@]}" "${SSH_HOST}" \
             "mkdir -p \$(dirname ${BACKUP_FILE}) && sudo cp ${REMOTE_FILE} ${BACKUP_FILE} && echo ok"
     else
@@ -166,7 +176,7 @@ for FILE in "${FILES[@]}"; do
     ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "mkdir -p \$(dirname ${TMP_FILE})"
     scp "${SSH_OPTS[@]}" "${FILE}" "${SSH_HOST}:${TMP_FILE}"
     ssh "${SSH_OPTS[@]}" "${SSH_HOST}" \
-        "sudo cp ${TMP_FILE} ${REMOTE_FILE} && sudo chmod 644 ${REMOTE_FILE} && echo ok"
+        "sudo mkdir -p \$(dirname ${REMOTE_FILE}) && sudo cp ${TMP_FILE} ${REMOTE_FILE} && sudo chown ${SITE_OWNER} ${REMOTE_FILE} && sudo chmod 644 ${REMOTE_FILE} && echo ok"
 
     DEPLOYED+=("${FILE}")
 done

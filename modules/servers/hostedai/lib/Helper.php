@@ -1263,6 +1263,44 @@ class Helper
         }
     }
 
+    /**
+     * Exclusive, non-blocking lock for a cron run; exits the process when another run holds
+     * it (0) or the lock cannot be trusted (1). The lock directory is per install and must be
+     * a real directory owned by this user with no group/other access — otherwise another
+     * local user could pre-create it and hold the lock to stop billing.
+     *
+     * @return resource the lock handle (keep it open for the life of the run)
+     */
+    public static function acquireCronLock($name, $label)
+    {
+        $lockDir = sys_get_temp_dir() . '/hostedai-' . substr(md5(dirname(__DIR__, 4) . '/crons'), 0, 12);
+        if (!is_dir($lockDir)) {
+            @mkdir($lockDir, 0700, true);
+        }
+        clearstatcache();
+        $owner   = function_exists('posix_geteuid') ? posix_geteuid() : null;
+        $trusted = !is_link($lockDir) && is_dir($lockDir)
+            && ($owner === null || fileowner($lockDir) === $owner)
+            && (fileperms($lockDir) & 0077) === 0;
+        if (!$trusted) {
+            logActivity("{$label}: ERROR — lock directory {$lockDir} is not a private directory owned by this "
+                . "user; aborting. Remove it and let the cron recreate it.");
+            exit(1);
+        }
+        $lockFile = $lockDir . '/' . $name . '.lock';
+        $lockFd   = @fopen($lockFile, 'c');
+        if (!$lockFd) {
+            logActivity("{$label}: ERROR — cannot open lock file {$lockFile}; aborting to avoid unguarded billing.");
+            exit(1);
+        }
+        if (!flock($lockFd, LOCK_EX | LOCK_NB)) {
+            logActivity("{$label}: another instance is running, exiting.");
+            fclose($lockFd);
+            exit(0);
+        }
+        return $lockFd;
+    }
+
     /** Timestamp as float seconds incl. fraction, or null if unparsable. */
     public static function preciseTime($value)
     {
