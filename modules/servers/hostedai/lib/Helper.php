@@ -1284,9 +1284,9 @@ class Helper
     }
 
     /**
-     * Per-install lock directory. Prefer the cron user's home (on Plesk/cPanel the site's
-     * private home, which other tenants cannot enter or pre-create in); fall back to the
-     * system temp dir. Either way acquireCronLock() verifies ownership and 0700.
+     * Per-install lock directory: HOSTEDAI_LOCK_DIR if set, else the cron user's home (on
+     * Plesk/cPanel the site's private home, which other tenants cannot enter). '' when
+     * neither is usable. acquireCronLock() verifies ownership and 0700 either way.
      */
     public static function cronLockDir()
     {
@@ -1296,10 +1296,15 @@ class Helper
             $pw   = posix_getpwuid(posix_geteuid());
             $home = is_array($pw) ? (string) ($pw['dir'] ?? '') : '';
         }
+        $explicit = (string) getenv('HOSTEDAI_LOCK_DIR');
+        if ($explicit !== '') {
+            return rtrim($explicit, '/') . '/' . $name;
+        }
         if ($home !== '' && is_dir($home) && is_writable($home)) {
             return rtrim($home, '/') . '/.hostedai-locks/' . $name;
         }
-        return sys_get_temp_dir() . '/' . $name;
+        // No shared /tmp fallback: another local user could pre-create it and stop billing.
+        return '';
     }
 
     /**
@@ -1313,6 +1318,11 @@ class Helper
     public static function acquireCronLock($name, $label)
     {
         $lockDir = self::cronLockDir();
+        if ($lockDir === '') {
+            logActivity("{$label}: ERROR — no private lock directory: the cron user's home is not "
+                . "writable. Set HOSTEDAI_LOCK_DIR to a directory owned by this user; aborting.");
+            exit(1);
+        }
         if (!is_dir($lockDir)) {
             @mkdir($lockDir, 0700, true);
         }

@@ -460,7 +460,9 @@ security audit (see `CHANGELOG.md`). After deploying the files:
    crons exit with `refusing to run as root` and **no billing runs**.
 2. **Remove the old lock directory** the root cron left in the temp dir:
    `rm -rf /tmp/hostedai-*`. Locks now live in the cron user's home
-   (`~/.hostedai-locks/`), or in the temp dir when the home is not writable.
+   (`~/.hostedai-locks/`). If that home is not writable, set `HOSTEDAI_LOCK_DIR` in the
+   cron entry to a directory the cron user owns (mode 0700); the cron will not fall back
+   to the shared `/tmp`.
 3. **Fix file ownership.** The module, cron and hook files must belong to the site
    user, not `www-data`:
    `chown -R <site-user>:<group> <whmcs>/modules/servers/hostedai <whmcs>/crons/hostedai_*.php <whmcs>/includes/hooks/hostedai_wallet.php`.
@@ -608,12 +610,15 @@ Table: `mod_hostedai_cleanup` — teams a refused provisioning could not delete
 
 ## Troubleshooting
 
+**Activity log: `no private lock directory`.** The cron user's home is not writable.
+Set `HOSTEDAI_LOCK_DIR=/path/owned/by/cron-user` in the cron entry.
+
 **Cron log says `refusing to run as root`.** Schedule it as the WHMCS site user — see
 [Upgrading](#upgrading-to-this-release).
 
 **Activity log: `lock directory … is not a private directory owned by this user`.**
-The lock directory (`~/.hostedai-locks/hostedai-*` of the cron user, or
-`/tmp/hostedai-*`) was created by another user — typically an old root cron — or has
+The lock directory (`~/.hostedai-locks/hostedai-*` of the cron user, or under
+`HOSTEDAI_LOCK_DIR`) was created by another user — typically an old root cron — or has
 group/other access. Remove that directory; the cron recreates it with mode 0700.
 
 **Provisioning fails: `this email already belongs to a hosted·ai account`.** The
