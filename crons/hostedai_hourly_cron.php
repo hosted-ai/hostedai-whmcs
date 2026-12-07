@@ -281,14 +281,21 @@ try {
                 // since an hourly charge is normally far above the min-balance floor), or
                 // the balance has drained to/below the floor. Prepaid has no day-based grace.
                 if (($walletInsufficient || $balance <= $minBalance) && $currentReason !== 'balance_zero') {
-                    $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
-                    Capsule::table('mod_hostdaiteam_details')
-                        ->where('sid', $team->sid)
-                        ->update(['suspended_reason' => 'balance_zero', 'updated_at' => date('Y-m-d H:i:s')]);
                     $why = $walletInsufficient
                         ? "wallet \${$balance} cannot cover the hourly charge"
                         : "balance \${$balance} ≤ threshold \${$minBalance}";
-                    logActivity("Hourly cron: Suspended service {$team->sid} (TeamID {$team->teamid}) — {$why}");
+                    $suspend = $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
+                    if (($suspend['result'] ?? '') === 'success') {
+                        Capsule::table('mod_hostdaiteam_details')
+                            ->where('sid', $team->sid)
+                            ->update(['suspended_reason' => 'balance_zero', 'updated_at' => date('Y-m-d H:i:s')]);
+                        logActivity("Hourly cron: Suspended service {$team->sid} (TeamID {$team->teamid}) — {$why}");
+                    } else {
+                        // Leave suspended_reason unset so billing continues and the next run retries;
+                        // marking it 'balance_zero' here would stop billing a still-running team.
+                        logActivity("Hourly cron: FAILED to suspend service {$team->sid} (TeamID {$team->teamid}) — {$why}; will retry next run: "
+                            . ($suspend['message'] ?? json_encode($suspend)));
+                    }
                 } elseif (!$walletInsufficient && $balance > $minBalance && $balance <= $minBalance * 2) {
                     // Low balance warning — send at most once per 24 hours
                     $lastNotified = $team->low_balance_notified_at ?? null;

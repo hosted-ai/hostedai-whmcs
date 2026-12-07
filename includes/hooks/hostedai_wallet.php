@@ -52,7 +52,13 @@ add_hook('InvoicePaid', 1, function ($vars) {
             : 1.00;
 
         if ($balance > $minBalance) {
-            localAPI('ModuleUnsuspend', ['accountid' => $service->sid]);
+            $res = localAPI('ModuleUnsuspend', ['accountid' => $service->sid]);
+            if (($res['result'] ?? '') !== 'success') {
+                // Keep 'balance_zero' so the next payment retries; clearing it would strand the service.
+                logActivity("hostedai: Auto-unsuspend FAILED for service {$service->sid} after top-up: "
+                    . ($res['message'] ?? json_encode($res)));
+                continue;
+            }
             Capsule::table('mod_hostdaiteam_details')
                 ->where('sid', $service->sid)
                 ->update(['suspended_reason' => null, 'updated_at' => date('Y-m-d H:i:s')]);

@@ -1,5 +1,5 @@
 // OTL (One Time Login) functionality
-function generateOTLAndLogin(button, serviceId, userEmail, staticLoginUrl) {
+function generateOTLAndLogin(button, serviceId, staticLoginUrl) {
     // Disable button and show loading state
     button.disabled = true;
     const originalText = button.textContent;
@@ -9,11 +9,12 @@ function generateOTLAndLogin(button, serviceId, userEmail, staticLoginUrl) {
     const formData = new FormData();
     formData.append('action', 'generate_otl');
     formData.append('service_id', serviceId);
-    formData.append('user_email', userEmail);
-    formData.append('static_login_url', staticLoginUrl);
+    // WHMCS CSRF token: the theme's global csrfToken, else the one rendered on the button.
+    formData.append('token', (typeof csrfToken !== 'undefined' && csrfToken) ? csrfToken : (button.getAttribute('data-token') || ''));
     
     fetch('/modules/servers/hostedai/lib/ajax.php', {
         method: 'POST',
+        credentials: 'same-origin',
         body: formData
     })
     .then(response => response.json())
@@ -71,9 +72,8 @@ document.addEventListener('DOMContentLoaded', function() {
         button.addEventListener('click', function(e) {
             e.preventDefault();
             const serviceId = this.getAttribute('data-service-id');
-            const userEmail = this.getAttribute('data-user-email');
             const staticLoginUrl = this.getAttribute('data-static-url');
-            generateOTLAndLogin(this, serviceId, userEmail, staticLoginUrl);
+            generateOTLAndLogin(this, serviceId, staticLoginUrl);
         });
     });
 });

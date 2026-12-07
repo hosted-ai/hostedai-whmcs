@@ -403,7 +403,7 @@ function hostedai_CreateAccount(array $params)
         // orphaned hosted·ai team while reporting success would cause a duplicate
         // team on the next provisioning retry.
         $cfResult = $helper->insert_hostedai_custom_fields_value($serviceId, $pid, ["team_id" => $teamId]);
-        $tdResult = $helper->insert_teamDetail($userId, $serviceId, $pid, $teamId, 'insert', $billingMode);
+        $tdResult = $helper->insert_teamDetail($userId, $serviceId, $pid, $teamId, 'insert', $billingMode, $email);
 
         if ($cfResult !== 'success' || $tdResult !== true) {
             logActivity("hostedai CreateAccount: WHMCS linkage failed after creating team {$teamId} — rolling back");
@@ -1042,7 +1042,8 @@ function hostedai_ClientArea(array $params)
         return array(
             'tabOverviewReplacementTemplate' => 'error.tpl',
             'templateVariables' => array(
-                'usefulErrorHelper' => $e->getMessage(),
+                // Generic text only: exception messages can carry internal hostnames/API detail.
+                'usefulErrorHelper' => 'Unable to load the service details right now.',
             ),
         );
     }

@@ -433,14 +433,22 @@ try {
                 $isSuspended = $svc && $svc->domainstatus === 'Suspended';
 
                 if ($daysDiff > $terminate_days && $isSuspended) {
-                    $helper->suspendTerminate_service($invoice->sid , $invoice->pid , 'ModuleTerminate');
-                    logActivity("Service ID {$invoice->sid} TERMINATED - Days since invoice: {$daysDiff} (Limit: {$terminate_days})");
+                    $res = $helper->suspendTerminate_service($invoice->sid , $invoice->pid , 'ModuleTerminate');
+                    if (($res['result'] ?? '') === 'success') {
+                        logActivity("Service ID {$invoice->sid} TERMINATED - Days since invoice: {$daysDiff} (Limit: {$terminate_days})");
+                    } else {
+                        logActivity("Service ID {$invoice->sid} terminate FAILED - will retry next run: " . ($res['message'] ?? json_encode($res)));
+                    }
                 } elseif ($daysDiff > $suspend_days && !$isSuspended) {
-                    $helper->suspendTerminate_service($invoice->sid, $invoice->pid, 'ModuleSuspend');
-                    Capsule::table('mod_hostdaiteam_details')
-                        ->where('sid', $invoice->sid)
-                        ->update(['suspended_reason' => 'invoice_overdue', 'updated_at' => date('Y-m-d H:i:s')]);
-                    logActivity("Service ID {$invoice->sid} SUSPENDED - Days since invoice: {$daysDiff} (Limit: {$suspend_days})");
+                    $res = $helper->suspendTerminate_service($invoice->sid, $invoice->pid, 'ModuleSuspend');
+                    if (($res['result'] ?? '') === 'success') {
+                        Capsule::table('mod_hostdaiteam_details')
+                            ->where('sid', $invoice->sid)
+                            ->update(['suspended_reason' => 'invoice_overdue', 'updated_at' => date('Y-m-d H:i:s')]);
+                        logActivity("Service ID {$invoice->sid} SUSPENDED - Days since invoice: {$daysDiff} (Limit: {$suspend_days})");
+                    } else {
+                        logActivity("Service ID {$invoice->sid} suspend FAILED - will retry next run: " . ($res['message'] ?? json_encode($res)));
+                    }
                 }
             } else {
                 logActivity("Service ID {$invoice->sid} - Product found but config options missing.");

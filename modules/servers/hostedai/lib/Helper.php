@@ -638,6 +638,13 @@ class Helper
                     $table->dateTime('low_balance_notified_at')->nullable();
                 });
             }
+            // hosted·ai login email bound at provisioning; the OTL endpoint uses it instead of the
+            // client's (editable) WHMCS email.
+            if (!Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
+                Capsule::schema()->table('mod_hostdaiteam_details', function ($table) {
+                    $table->string('hai_email')->nullable();
+                });
+            }
         } catch (\Exception $e) {
             logActivity('ensureWalletColumns error: ' . $e->getMessage());
         }
@@ -849,15 +856,9 @@ class Helper
                 'serviceid' => $serviceId,
             );
 
-            $results = localAPI($command, $postData);
-
-            if ($command == 'ModuleTerminate') {
-                if ($results['httpcode'] == 200 && $results['result'] == 'success') {
-                    $this->delete_teamDetail($serviceId, $pid);
-                }
-            }
-
-            return $results;
+            // localAPI returns ['result' => 'success'|'error', 'message' => ...]. Callers must check
+            // 'result'. hostedai_TerminateAccount removes the team-detail row itself on success.
+            return localAPI($command, $postData);
         } catch (Exception $e) {
             logActivity($command . ' failed, Error:' . $e->getMessage());
             return ['result' => 'error', 'message' => $e->getMessage()];
@@ -901,7 +902,7 @@ class Helper
     }
 
     /* Insert Team details in custom table */
-    public function insert_teamDetail($userId, $serviceId, $pid, $actionId, $action, $billingMode = 'monthly')
+    public function insert_teamDetail($userId, $serviceId, $pid, $actionId, $action, $billingMode = 'monthly', $haiEmail = null)
     {
         try {
             if (!Capsule::schema()->hasTable('mod_hostdaiteam_details')) {
@@ -917,6 +918,7 @@ class Helper
                     $table->string('suspended_reason')->nullable();
                     $table->dateTime('last_billed_at')->nullable();
                     $table->dateTime('low_balance_notified_at')->nullable();
+                    $table->string('hai_email')->nullable();
                     $table->timestamps();
                 });
             } else {
@@ -947,6 +949,7 @@ class Helper
                     'invoiceid'    => '',
                     'status'       => 'pending',
                     'billing_mode' => $billingMode,
+                    'hai_email'    => $haiEmail,
                     'created_at'   => date('Y-m-d H:i:s'),
                     'updated_at'   => date('Y-m-d H:i:s'),
                 ]);
@@ -999,6 +1002,92 @@ class Helper
         }
     }
 
+    /**
+     * Sign-in link for the hosted·ai user bound to a service, scoped to the service's team.
+     *
+     * Uses POST /login-link (Dione+): it never creates a user and refuses anyone who is not
+     * an active member of $teamId. Platforms without that route (plain-text 404/405) fall back
+     * to /create-otl, but only after this module confirms the email is an active member of the
+     * team — /create-otl alone mints a token for ANY user by email.
+     *
+     * @return array ['httpcode' => int, 'result' => object|null]
+     */
+    public function createTeamLoginLink($email, $teamId)
+    {
+        if (empty($email) || empty($teamId)) {
+            return ['httpcode' => 400, 'result' => null];
+        }
+        try {
+            $resp = $this->curlCall('POST', 'createTeamLoginLink', 'login-link', [
+                'email'   => $email,
+                'team_id' => $teamId,
+            ]);
+        } catch (Exception $e) {
+            logActivity('Unable to create login link, Error: ' . $e->getMessage());
+            return ['httpcode' => 500, 'result' => null];
+        }
+
+        // Route missing on older platforms: gorilla/mux answers 404/405 with a plain-text body
+        // (result null). A JSON 404 is the API's own "not an active member" refusal — keep it.
+        $routeMissing = in_array((int) ($resp['httpcode'] ?? 0), [404, 405], true) && $resp['result'] === null;
+        if (!$routeMissing) {
+            return $resp;
+        }
+
+        if (!$this->isActiveTeamMember($teamId, $email)) {
+            logActivity("hostedai OTL: refused legacy one-time login — email is not an active member of team {$teamId}");
+            return ['httpcode' => 403, 'result' => null];
+        }
+        return $this->createOneTimeLoginToken($email);
+    }
+
+    /** True if $email is an active member of $teamId (case-insensitive). */
+    public function isActiveTeamMember($teamId, $email)
+    {
+        $resp = $this->getTeamMembers($teamId);
+        if (($resp['httpcode'] ?? 0) != 200 || !isset($resp['result']->members)) {
+            return false;
+        }
+        foreach ((array) $resp['result']->members as $member) {
+            $memberEmail = $member->user->email ?? '';
+            if (strcasecmp($memberEmail, $email) === 0 && ($member->status ?? '') === 'active') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** team_id custom-field value of a service ('' if unset). */
+    public function getServiceTeamId($serviceId, $productId)
+    {
+        $fieldId = Capsule::table('tblcustomfields')
+            ->where('type', 'product')
+            ->where('relid', $productId)
+            ->where('fieldname', 'like', 'team_id%')
+            ->value('id');
+        if (!$fieldId) {
+            return '';
+        }
+        return (string) Capsule::table('tblcustomfieldsvalues')
+            ->where('fieldid', $fieldId)
+            ->where('relid', $serviceId)
+            ->value('value');
+    }
+
+    /**
+     * Mask credentials before they reach the WHMCS module log: login tokens in URLs and
+     * token/password JSON fields. The module log is readable by every admin with log access.
+     */
+    public static function redactSecrets($text)
+    {
+        $text = preg_replace('/(token=)[^&"\s\\\\]+/i', '$1[REDACTED]', (string) $text);
+        return preg_replace(
+            '/("(?:token|access_token|refresh_token|password|old_password|new_password)"\s*:\s*")[^"]*"/i',
+            '$1[REDACTED]"',
+            $text
+        );
+    }
+
     /* Retrieve the Curl API response.*/
     public function curlCall($method, $action, $endpoint = null, $data = null)
     {
@@ -1028,11 +1117,12 @@ class Helper
         curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
         curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, 5);
-        curl_setopt($curl, CURLOPT_MAXREDIRS, 10);
         // 30s total — team creation/provisioning can take longer than a read.
         // CONNECTTIMEOUT (5s) still fails fast if the host is unreachable.
         curl_setopt($curl, CURLOPT_TIMEOUT, 30); //timeout in seconds
-        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, 1);
+        // Never follow redirects: curl re-sends custom headers (x-api-key) to the redirect
+        // target, even on another host or over plain http.
+        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, false);
         if (isset($this->token) && $this->token != '')
             curl_setopt($curl, CURLOPT_HTTPHEADER, array('accept: application/json', 'Content-Type: application/json', 'x-api-key: ' . $this->token));
         else
@@ -1050,6 +1140,8 @@ class Helper
         }
         if ($httpCode >= 400) {
             logActivity("API Error: HTTP {$httpCode}"); // Sanitized error logging
+        } elseif ($httpCode >= 300) {
+            logActivity("API Error: HTTP {$httpCode} redirect not followed — check the server hostname");
         }
         if (empty($this->token)) {
             logActivity("Configuration Error: API token not configured");
@@ -1065,9 +1157,12 @@ class Helper
             $data = ['url' =>  $baseUrl . $endpoint];
         }
 
-        // Log and return the real API response — never fabricate a body.
+        // Log the real API response (secrets masked) and return it unmasked — never fabricate a body.
         // Success/failure is determined by the HTTP code, not the body.
-        logModuleCall("Hostedai", $action, $data, json_decode($response));
+        $logData = is_array($data) || is_object($data)
+            ? json_decode(self::redactSecrets(json_encode($data)), true)
+            : $data;
+        logModuleCall("Hostedai", $action, $logData, json_decode(self::redactSecrets($response)));
 
         return ['httpcode' => $httpCode, 'result' => json_decode($response)];
     }
