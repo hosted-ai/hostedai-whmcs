@@ -117,9 +117,8 @@ function generateOTL()
 
         // ── 4. Resolve the hosted·ai identity bound to this service ─────────
         // The login email is the one bound at provisioning (mod_hostdaiteam_details.hai_email),
-        // NOT the client's current WHMCS email: a client can edit that to anyone's address.
-        // Services provisioned before the binding existed use the client email once, and only
-        // if the platform confirms it is an active member of the service's team.
+        // NOT the client's current WHMCS email: a client can edit that to anyone's address,
+        // including another member of their own team.
         $server = Capsule::table('tblservers')->where('id', $service->server)->first();
         if (!$server) {
             echo json_encode([
@@ -135,20 +134,49 @@ function generateOTL()
         ]);
         $helper->ensureWalletColumns();
 
-        $teamId = $helper->getServiceTeamId($serviceId, $service->packageid);
-        $detail = Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)->first();
-        $boundEmail = $detail->hai_email ?? '';
-        $loginEmail = $boundEmail;
-        if ($loginEmail === '') {
-            $loginEmail = (string) Capsule::table('tblclients')->where('id', $service->userid)->value('email');
+        $teamId     = $helper->getServiceTeamId($serviceId, $service->packageid);
+        $detail     = Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)->first();
+        $boundEmail = (string) ($detail->hai_email ?? '');
+        if ($detail && (string) $detail->uid !== (string) $service->userid) {
+            // Service moved to another client: the bound hosted·ai user belongs to the old owner.
+            logActivity("hostedai OTL: service {$serviceId} now belongs to client {$service->userid} but was "
+                . "provisioned for client {$detail->uid} — refused; an admin must re-assign the hosted·ai "
+                . "identity (mod_hostdaiteam_details.uid / hai_email)");
+            echo json_encode([
+                'success' => false,
+                'message' => 'Unable to generate secure login link. Please contact support.',
+                'fallback_url' => $staticLoginUrl,
+            ]);
+            return;
         }
-        if ($teamId === '' || $loginEmail === '') {
+        if ($teamId === '') {
             echo json_encode([
                 'success' => false,
                 'message' => 'Service is not provisioned',
                 'fallback_url' => $staticLoginUrl,
             ]);
             return;
+        }
+
+        $loginEmail = $boundEmail;
+        if ($loginEmail === '') {
+            // Provisioned before the binding existed. The identity comes from the team itself
+            // (the member created together with the team) and must also match the client's
+            // email; anything else needs an admin to set hai_email.
+            $clientEmail = (string) Capsule::table('tblclients')->where('id', $service->userid)->value('email');
+            $teamEmail   = $helper->provisionedMemberEmail($teamId);
+            if ($teamEmail === '' || strcasecmp($teamEmail, $clientEmail) !== 0) {
+                logActivity("hostedai OTL: service {$serviceId} has no bound hosted·ai email and the client "
+                    . "email does not match the team's original admin — refused; an admin must set "
+                    . "mod_hostdaiteam_details.hai_email for this service");
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Unable to generate secure login link. Please contact support.',
+                    'fallback_url' => $staticLoginUrl,
+                ]);
+                return;
+            }
+            $loginEmail = $teamEmail;
         }
 
         // ── 5. Team-scoped sign-in link ──────────────────────────────────────

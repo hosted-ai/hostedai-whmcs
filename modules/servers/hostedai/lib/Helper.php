@@ -1044,17 +1044,75 @@ class Helper
     /** True if $email is an active member of $teamId (case-insensitive). */
     public function isActiveTeamMember($teamId, $email)
     {
-        $resp = $this->getTeamMembers($teamId);
-        if (($resp['httpcode'] ?? 0) != 200 || !isset($resp['result']->members)) {
-            return false;
-        }
-        foreach ((array) $resp['result']->members as $member) {
+        foreach ($this->getAllTeamMembers($teamId) ?? [] as $member) {
             $memberEmail = $member->user->email ?? '';
             if (strcasecmp($memberEmail, $email) === 0 && ($member->status ?? '') === 'active') {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Every member of a team across all pages (bounded). null when the first page fails.
+     * Stops on a short page, or on a page that adds no new member (guards against a
+     * platform that ignores the page parameter).
+     */
+    public function getAllTeamMembers($teamId, $perPage = 50, $maxPages = 40)
+    {
+        $all  = [];
+        $seen = [];
+        for ($page = 0; $page < $maxPages; $page++) {
+            try {
+                $resp = $this->curlCall('GET', 'getTeamMembers',
+                    'team/' . $teamId . '/members?page=' . $page . '&itemsPerPage=' . $perPage, '');
+            } catch (Exception $e) {
+                logActivity('Unable to list team members, Error: ' . $e->getMessage());
+                return $page === 0 ? null : $all;
+            }
+            if (($resp['httpcode'] ?? 0) != 200) {
+                return $page === 0 ? null : $all;
+            }
+            $members = (array) ($resp['result']->members ?? []);
+            $added   = 0;
+            foreach ($members as $m) {
+                $key = ($m->user_id ?? '') . '|' . strtolower($m->user->email ?? '');
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $all[]      = $m;
+                $added++;
+            }
+            if (count($members) < $perPage || $added === 0) {
+                break;
+            }
+        }
+        return $all;
+    }
+
+    /**
+     * Email of the user this module provisioned for a team, for services created before
+     * hai_email existed. CreateAccount creates the team and its first member in one call, so
+     * that member's invited_at is within moments of the team's created_at; later invitees are
+     * not. Both timestamps are set by the platform, not by the client. Returns '' unless
+     * exactly one ACTIVE member matches (e.g. the original user left the team).
+     */
+    public function provisionedMemberEmail($teamId, $windowSeconds = 10)
+    {
+        $team = $this->getTeamDetail($teamId);
+        $created = strtotime((string) ($team['result']->team->created_at ?? ''));
+        if (($team['httpcode'] ?? 0) != 200 || !$created) {
+            return '';
+        }
+        $matches = [];
+        foreach ($this->getAllTeamMembers($teamId) ?? [] as $m) {
+            $invited = strtotime((string) ($m->invited_at ?? ''));
+            if (($m->status ?? '') === 'active' && $invited && abs($invited - $created) <= $windowSeconds) {
+                $matches[] = $m->user->email ?? '';
+            }
+        }
+        return count($matches) === 1 ? (string) $matches[0] : '';
     }
 
     /** team_id custom-field value of a service ('' if unset). */
