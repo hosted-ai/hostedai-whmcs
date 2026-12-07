@@ -94,8 +94,25 @@ try {
         // debt in a mode that is "no debt by design". The balance check below still runs
         // (top-up + the InvoicePaid hook handle reactivation).
         if (($team->suspended_reason ?? '') === 'balance_zero') {
-            $shouldBill = false;
-            logActivity("Hourly cron: TeamID {$team->teamid} suspended (balance_zero) — skipping usage billing");
+            // Reconcile: Active in WHMCS (e.g. an admin unsuspended it) and running on the
+            // platform → the flag is stale; clear it and bill normally instead of waiting for
+            // the next payment. Any doubt (API error, team still suspended) keeps the flag.
+            $reconciled = false;
+            if (Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus') === 'Active') {
+                $td = $teamHelper ? $teamHelper->getTeamDetail($team->teamid) : null;
+                if (is_array($td) && ($td['httpcode'] ?? 0) == 200 && isset($td['result']->team)
+                    && empty($td['result']->team->is_suspended)) {
+                    Capsule::table('mod_hostdaiteam_details')->where('sid', $team->sid)
+                        ->update(['suspended_reason' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+                    $team->suspended_reason = null;
+                    $reconciled = true;
+                    logActivity("Hourly cron: service {$team->sid} is active and running — stale balance_zero cleared, billing resumes");
+                }
+            }
+            if (!$reconciled) {
+                $shouldBill = false;
+                logActivity("Hourly cron: TeamID {$team->teamid} suspended (balance_zero) — skipping usage billing");
+            }
         }
 
         // Bill the previous COMPLETE clock hour (UTC), aligned to the wall clock rather
