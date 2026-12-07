@@ -1206,6 +1206,9 @@ class Helper
             $server = Capsule::table('tblservers')->where('id', $row->server_id)->first();
             if (!$server) {
                 logActivity("hostedai cleanup: server {$row->server_id} for team {$row->teamid} not found — remove it manually");
+                // Rotate it to the back so it cannot block the rest of the queue.
+                Capsule::table('mod_hostedai_cleanup')->where('id', $row->id)
+                    ->update(['attempts' => $row->attempts + 1, 'updated_at' => date('Y-m-d H:i:s')]);
                 continue;
             }
             $h = new self(['serverhostname' => $server->hostname, 'serverpassword' => decrypt($server->password)]);
