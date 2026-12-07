@@ -458,8 +458,9 @@ security audit (see `CHANGELOG.md`). After deploying the files:
    `hostedai_hourly_cron.php` lines from the root crontab and schedule them as the
    WHMCS site user ([Register cron jobs](#2-register-cron-jobs)). Until you do, the
    crons exit with `refusing to run as root` and **no billing runs**.
-2. **Remove the old lock directory** created by the root cron, otherwise the site-user
-   cron refuses it: `rm -rf /tmp/hostedai-*` (or the system temp dir PHP uses).
+2. **Remove the old lock directory** the root cron left in the temp dir:
+   `rm -rf /tmp/hostedai-*`. Locks now live in the cron user's home
+   (`~/.hostedai-locks/`), or in the temp dir when the home is not writable.
 3. **Fix file ownership.** The module, cron and hook files must belong to the site
    user, not `www-data`:
    `chown -R <site-user>:<group> <whmcs>/modules/servers/hostedai <whmcs>/crons/hostedai_*.php <whmcs>/includes/hooks/hostedai_wallet.php`.
@@ -611,8 +612,9 @@ Table: `mod_hostedai_cleanup` — teams a refused provisioning could not delete
 [Upgrading](#upgrading-to-this-release).
 
 **Activity log: `lock directory … is not a private directory owned by this user`.**
-The temp lock directory was created by another user (typically an old root cron) or
-has group/other access. Remove it (`rm -rf /tmp/hostedai-*`); the cron recreates it.
+The lock directory (`~/.hostedai-locks/hostedai-*` of the cron user, or
+`/tmp/hostedai-*`) was created by another user — typically an old root cron — or has
+group/other access. Remove that directory; the cron recreates it with mode 0700.
 
 **Provisioning fails: `this email already belongs to a hosted·ai account`.** The
 client's email belongs to an existing hosted·ai user and ownership is not proven. Have

@@ -16,7 +16,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `error.tpl` and the `manage.tpl` attributes are escaped. The client-area error page shows generic text instead of the exception message.
 
 - **Crons refuse to run as root.** `hostedai_cron.php` and `hostedai_hourly_cron.php` exit with an error when started as root: they load WHMCS code that the web user can modify, so a root cron turned any WHMCS compromise into root. **Upgrade step:** run both crons as the WHMCS site user (see README, "Cron jobs"); `HOSTEDAI_ALLOW_ROOT=1` overrides this, but do not use it in production.
-- The cron lock directory must be a private (0700) directory owned by the cron user, otherwise the cron aborts; another local user can no longer pre-create it to stop billing. The monthly cron now takes its own lock, so overlapping runs (a Plesk task and a system cron) cannot raise duplicate invoices.
+- Cron locks live in the cron user's home (`~/.hostedai-locks/`, falling back to the temp dir), and the lock directory must be a private (0700) directory owned by the cron user, otherwise the cron aborts. Another local user can no longer pre-create it to stop billing. The monthly cron now takes its own lock, so overlapping runs (a Plesk task and a system cron) cannot raise duplicate invoices.
 - `deploy.sh` now really backs up the files it replaces (it reported every file as "new" when the docroot was not readable without sudo) and sets their owner to the WHMCS site user.
 
 ### Fixed

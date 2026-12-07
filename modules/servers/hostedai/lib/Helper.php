@@ -1284,6 +1284,25 @@ class Helper
     }
 
     /**
+     * Per-install lock directory. Prefer the cron user's home (on Plesk/cPanel the site's
+     * private home, which other tenants cannot enter or pre-create in); fall back to the
+     * system temp dir. Either way acquireCronLock() verifies ownership and 0700.
+     */
+    public static function cronLockDir()
+    {
+        $name = 'hostedai-' . substr(md5(dirname(__DIR__, 4) . '/crons'), 0, 12);
+        $home = '';
+        if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+            $pw   = posix_getpwuid(posix_geteuid());
+            $home = is_array($pw) ? (string) ($pw['dir'] ?? '') : '';
+        }
+        if ($home !== '' && is_dir($home) && is_writable($home)) {
+            return rtrim($home, '/') . '/.hostedai-locks/' . $name;
+        }
+        return sys_get_temp_dir() . '/' . $name;
+    }
+
+    /**
      * Exclusive, non-blocking lock for a cron run; exits the process when another run holds
      * it (0) or the lock cannot be trusted (1). The lock directory is per install and must be
      * a real directory owned by this user with no group/other access — otherwise another
@@ -1293,7 +1312,7 @@ class Helper
      */
     public static function acquireCronLock($name, $label)
     {
-        $lockDir = sys_get_temp_dir() . '/hostedai-' . substr(md5(dirname(__DIR__, 4) . '/crons'), 0, 12);
+        $lockDir = self::cronLockDir();
         if (!is_dir($lockDir)) {
             @mkdir($lockDir, 0700, true);
         }
