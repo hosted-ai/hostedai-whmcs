@@ -46,7 +46,8 @@ generateOTL();
 
 function generateOTL()
 {
-    $staticLoginUrl = $_POST['static_login_url'] ?? '';
+    // Fallback login URL comes from the product config (set below), never from the request.
+    $staticLoginUrl = '#';
 
     try {
         // ── 1. Require an authenticated client session ──────────────────────
@@ -59,7 +60,19 @@ function generateOTL()
             ]);
             return;
         }
-        $loggedInUserId = (int) $ca->getUserID();
+        $loggedInUserId = (int) ($ca->getUserID());
+
+        // ── 1b. CSRF — the request must carry this session's WHMCS token ────
+        $sentToken = (string) ($_POST['token'] ?? '');
+        $expected  = function_exists('generate_token') ? (string) generate_token('plain') : '';
+        if ($expected === '' || $sentToken === '' || !hash_equals($expected, $sentToken)) {
+            http_response_code(403);
+            echo json_encode([
+                'success' => false,
+                'message' => 'Invalid or missing security token. Please reload the page.',
+            ]);
+            return;
+        }
 
         // ── 2. Validate the requested service id ────────────────────────────
         $serviceId = (int) ($_POST['service_id'] ?? 0);
@@ -67,7 +80,6 @@ function generateOTL()
             echo json_encode([
                 'success' => false,
                 'message' => 'Missing required parameters',
-                'fallback_url' => $staticLoginUrl,
             ]);
             return;
         }
@@ -77,7 +89,6 @@ function generateOTL()
             echo json_encode([
                 'success' => false,
                 'message' => 'Service not found',
-                'fallback_url' => $staticLoginUrl,
             ]);
             return;
         }
@@ -99,19 +110,29 @@ function generateOTL()
             return;
         }
 
-        // ── 4. Derive the email server-side — never trust the POSTed value ───
-        $client = Capsule::table('tblclients')->where('id', $service->userid)->first();
-        if (!$client || empty($client->email)) {
+        // ── 3b. WHMCS sub-users need the "Perform Single Sign-On" permission ─
+        // The ownership check above sees the client account, not the signed-in WHMCS user;
+        // a sub-user limited to e.g. invoices must not get the owner's hosted·ai sign-in.
+        if (!hostedaiUserMaySso((int) $service->userid)) {
+            http_response_code(403);
+            logActivity("hostedai OTL: user without SSO permission on client {$service->userid} "
+                . "requested a login link for service {$serviceId} — denied");
             echo json_encode([
                 'success' => false,
-                'message' => 'Client account not found',
-                'fallback_url' => $staticLoginUrl,
+                'message' => 'You do not have permission to sign in to this service.',
             ]);
             return;
         }
-        $userEmail = $client->email;
 
-        // ── 5. Resolve server config for this service ───────────────────────
+        $product = Capsule::table('tblproducts')->where('id', $service->packageid)->first();
+        if ($product && !empty($product->configoption7)) {
+            $staticLoginUrl = $product->configoption7;
+        }
+
+        // ── 4. Resolve the hosted·ai identity bound to this service ─────────
+        // The login email is the one bound at provisioning (mod_hostdaiteam_details.hai_email),
+        // NOT the client's current WHMCS email: a client can edit that to anyone's address,
+        // including another member of their own team.
         $server = Capsule::table('tblservers')->where('id', $service->server)->first();
         if (!$server) {
             echo json_encode([
@@ -121,22 +142,77 @@ function generateOTL()
             ]);
             return;
         }
-
-        // ── 6. Generate the one-time login token ────────────────────────────
         $helper = new Helper([
             'serverhostname' => $server->hostname,
             'serverpassword' => decrypt($server->password),
         ]);
-        $otlResponse = $helper->createOneTimeLoginToken($userEmail);
+        $helper->ensureWalletColumns();
 
-        if ($otlResponse && $otlResponse['httpcode'] == 201 && isset($otlResponse['result']->url)) {
+        $teamId     = $helper->getServiceTeamId($serviceId, $service->packageid);
+        $detail     = Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)->first();
+        $boundEmail = (string) ($detail->hai_email ?? '');
+        if ($detail && (string) $detail->uid !== (string) $service->userid) {
+            // Service moved to another client: the bound hosted·ai user belongs to the old owner.
+            logActivity("hostedai OTL: service {$serviceId} now belongs to client {$service->userid} but was "
+                . "provisioned for client {$detail->uid} — refused; an admin must re-assign the hosted·ai "
+                . "identity (mod_hostdaiteam_details.uid / hai_email)");
+            echo json_encode([
+                'success' => false,
+                'message' => 'Unable to generate secure login link. Please contact support.',
+                'fallback_url' => $staticLoginUrl,
+            ]);
+            return;
+        }
+        if ($teamId === '') {
+            echo json_encode([
+                'success' => false,
+                'message' => 'Service is not provisioned',
+                'fallback_url' => $staticLoginUrl,
+            ]);
+            return;
+        }
+
+        $loginEmail = $boundEmail;
+        if ($loginEmail === '') {
+            // Provisioned before the binding existed. The identity comes from the team itself
+            // (the member created together with the team) and must also match the client's
+            // email; anything else needs an admin to set hai_email.
+            $clientEmail = (string) Capsule::table('tblclients')->where('id', $service->userid)->value('email');
+            $teamMember  = $helper->provisionedMember($teamId);
+            $teamEmail   = $teamMember ? (string) ($teamMember->user->email ?? '') : '';
+            if ($teamEmail === '' || strcasecmp($teamEmail, $clientEmail) !== 0) {
+                logActivity("hostedai OTL: service {$serviceId} has no bound hosted·ai email and the client "
+                    . "email does not match the team's original admin — refused; an admin must set "
+                    . "mod_hostdaiteam_details.hai_email for this service");
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Unable to generate secure login link. Please contact support.',
+                    'fallback_url' => $staticLoginUrl,
+                ]);
+                return;
+            }
+            $loginEmail = $teamEmail;
+        }
+
+        // ── 5. Team-scoped sign-in link ──────────────────────────────────────
+        $otlResponse = $helper->createTeamLoginLink($loginEmail, $teamId);
+
+        if ($otlResponse && in_array((int) $otlResponse['httpcode'], [200, 201], true) && isset($otlResponse['result']->url)) {
+            if ($boundEmail === '' && $detail) {
+                // First successful legacy login: bind the verified team member's email.
+                Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)
+                    ->update(['hai_email' => $loginEmail, 'updated_at' => date('Y-m-d H:i:s')]);
+                $helper->recordIdentity((int) $service->userid, (int) $service->server, $loginEmail,
+                    isset($teamMember) && $teamMember ? (string) ($teamMember->user->id ?? '') : '');
+            }
             echo json_encode([
                 'success' => true,
                 'login_url' => $otlResponse['result']->url,
                 'message' => 'One-time login link generated successfully',
             ]);
         } else {
-            logActivity('hostedai OTL: generation failed for service ' . $serviceId);
+            logActivity('hostedai OTL: generation failed for service ' . $serviceId
+                . ' (HTTP ' . (int) ($otlResponse['httpcode'] ?? 0) . ')');
             echo json_encode([
                 'success' => false,
                 'message' => 'Unable to generate secure login link. Using standard login.',
@@ -152,4 +228,34 @@ function generateOTL()
             'fallback_url' => $staticLoginUrl,
         ]);
     }
+}
+
+/**
+ * May the signed-in WHMCS user sign in to this client's services? Account owner, an admin
+ * using "Login as Client", or a sub-user granted "productsso". WHMCS < 8 has no sub-users.
+ */
+function hostedaiUserMaySso($clientId)
+{
+    if (!class_exists('\\WHMCS\\Authentication\\CurrentUser')) {
+        return true;
+    }
+    $current = new \WHMCS\Authentication\CurrentUser();
+    if ($current->isMasqueradingAdmin()) {
+        return true;
+    }
+    $user = $current->user();
+    if (!$user) {
+        return false;
+    }
+    $link = Capsule::table('tblusers_clients')
+        ->where('auth_user_id', $user->id)
+        ->where('client_id', $clientId)
+        ->first();
+    if (!$link) {
+        return false;
+    }
+    if ((int) $link->owner === 1) {
+        return true;
+    }
+    return in_array('productsso', array_map('trim', explode(',', (string) $link->permissions)), true);
 }

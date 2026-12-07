@@ -6,6 +6,70 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-07
+
+> Security hardening release. It is the outcome of an internal
+> security review of the module (December 2026). It tightens how client single sign-on
+> identifies the hosted·ai user, how billing reacts to platform errors, and how the
+> crons run on the server. **Three upgrade steps** are required; see
+> [Upgrading to this release](docs/ADMINISTRATOR_GUIDE.md#upgrading-to-this-release).
+
+### Security
+- **Single sign-on is bound to the provisioned identity.** The client-area Login button
+  now signs in the hosted·ai user that was linked to the service at provisioning, and
+  stays in the scope of that service's team (`POST /login-link`, platform 3.0+).
+  Previously it followed the client's WHMCS profile email, which clients can edit.
+  - On platforms before 3.0, `/create-otl` is used only after the module confirms that
+    the user is an active member of the team.
+  - Existing services are linked on their first Login click, to the team member who
+    was created together with the team, when that member's email matches the client's.
+- **Linking existing hosted·ai accounts requires proof of ownership.** When the client's
+  email already belongs to a hosted·ai account, provisioning links it only if the
+  client's WHMCS email is verified, or the same account is already linked to another of
+  their services. Otherwise provisioning stops with a clear message and the new team is
+  removed. A failed removal is retried by the hourly cron.
+- **Sub-users and services moving between clients.** WHMCS sub-users need the *Perform
+  Single Sign-On* permission to use Login. A service moved to another client must have
+  its hosted·ai identity re-assigned by an admin before Login works.
+- **Login endpoint hardening.** The endpoint requires the session CSRF token, and the
+  fallback login URL comes from the product configuration.
+- **Safer API calls and logs.**
+  - API requests no longer follow HTTP redirects, so the API key is only sent to the
+    configured host.
+  - Login tokens and passwords are masked in the WHMCS module log.
+  - Client-area templates escape all dynamic values, and error pages show a generic
+    message.
+- **Least-privilege crons.** Both crons now run as a non-root account and refuse to
+  start as root. Their locks live in a private directory of the cron user (`0700`),
+  never in the shared `/tmp`. The monthly cron also takes a lock, so overlapping
+  schedules cannot raise duplicate invoices.
+
+### Fixed
+- **Suspend and terminate failures are retried.** If the platform rejected a suspend or
+  terminate, the crons previously recorded it as done. For prepaid services this could
+  pause hourly billing while the team kept running. Both crons now record the action
+  only after the platform confirms it, and retry on the next run. The `InvoicePaid` hook
+  keeps the service flagged when unsuspend fails, so the next payment retries.
+- **`deploy.sh` takes real backups and sets the right owner.** It now backs up every file
+  it replaces. Deployed files get the owner of the WHMCS code (`init.php`), never a
+  web-server account.
+
+### Upgrade notes
+1. Run both crons as a **non-root** account that can read WHMCS, normally the WHMCS site
+   user. From the root crontab, use `runuser -u <cron-user> -- php …`. Started as root,
+   the crons exit with `refusing to run as root`.
+2. Turn on **Email Verification** in WHMCS (General Settings → Security).
+3. Make sure the module, cron and hook files belong to the site user, not `www-data`
+   (`deploy.sh` does this), and remove the old lock directory: `rm -rf /tmp/hostedai-*`.
+
+Recommended:
+- Give *Perform Single Sign-On* to the sub-users who should use Login.
+- Restrict the module's API key to the WHMCS server IP.
+
+The module creates its new tables and columns automatically (`mod_hostedai_identity`,
+`mod_hostedai_cleanup`, `mod_hostdaiteam_details.hai_email`). No manual migration is
+needed, and downgrading leaves them unused.
+
 ## [3.0.0] - 2026-12-04
 
 > Module release for platform **3.0 (Dione)**: the module version now tracks the platform major/minor again. WHMCS 2.4.4 cannot suspend teams on Dione (see Fixed), so Dione panels need this release. `HOSTEDAI_MODULE_VERSION` was still `2.4.3` after the 2.4.4 release; it now reads `3.0.0`.

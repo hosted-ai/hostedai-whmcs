@@ -24,6 +24,8 @@ module, including the prepaid wallet system introduced in v2.x.
 - [Auto-Unsuspend](#auto-unsuspend)
 - [Wallet & Billing Admin Tab](#wallet--billing-admin-tab)
 - [Switching Billing Modes](#switching-billing-modes)
+- [Upgrading to this release](#upgrading-to-this-release)
+- [Client Login (single sign-on)](#client-login-single-sign-on)
 - [Cron Jobs](#cron-jobs)
 - [InvoicePaid Hook](#invoicepaid-hook)
 - [Database Table](#database-table)
@@ -63,8 +65,9 @@ service's custom fields.
 | PHP | 8.1 on WHMCS 8.x · **8.2** on WHMCS 9.0 | Use the version your WHMCS requires. **WHMCS 9.0 dropped PHP 8.1** — it needs 8.2 / 8.3 / 8.4 ([WHMCS 9.0 requirements](https://docs.whmcs.com/9-0/installation-guide/system-requirements/)). |
 | ionCube Loader | Required | Match the loader to your PHP version, and enable it for the **CLI** SAPI too — the cron runs under CLI, not only the web server. |
 | MySQL / MariaDB | 5.7 / 10.3 | Module creates its own table on first use |
-| hosted·ai API | Current | API token with admin privileges required |
-| Cron access | — | Server-level crontab or WHMCS cron hook |
+| hosted·ai API | Platform 3.0 (Dione) recommended | API token of a **full administrator**. The Login button uses `POST /login-link` (3.0+); older platforms fall back to `/create-otl` with a team-membership check. Restrict the key to the WHMCS server's IP (API key IP whitelist). |
+| WHMCS email verification | **Required** | Turn on *Email Verification* (Configuration → System Settings → General Settings → **Security**). A client who **already has** a hosted·ai account can link it on their first order only with a verified email (see [Client Login](#client-login-single-sign-on)). |
+| Cron access | — | Crontab of the **WHMCS site user** (never root) — see [Register cron jobs](#2-register-cron-jobs) |
 
 ---
 
@@ -89,7 +92,10 @@ Run from the repo root:
 
 On first run, every tracked `.php/.tpl/.css/.js/.svg/.png` file is deployed (module
 code, templates, asset icons and logo). Subsequent runs deploy only files changed
-since the last deploy. Deployed files are set to `644` automatically. The script
+since the last deploy. Deployed files are set to `644` and get the owner of `init.php`
+(the site user, or root where WHMCS code is root-owned); the previous version of every
+replaced file is backed up on the server. If `init.php` belongs to the web-server account
+(`www-data`, `apache`, …) the script refuses — set `WHMCS_FILE_OWNER=user:group` instead. The script
 covers the module directory (`modules/servers/hostedai/`), the hook file
 (`includes/hooks/hostedai_wallet.php`), and both cron scripts in a single step.
 
@@ -97,16 +103,42 @@ To list available backups and roll back: `./deploy/rollback.sh`
 
 ### 2. Register cron jobs
 
-Add both entries to your server's crontab. Replace the PHP binary path and WHMCS
-root to match your environment.
+Run both crons as a **non-root account that can read the WHMCS files** (including
+`configuration.php`):
+
+- Plesk / cPanel and similar: the **WHMCS site user** (the owner of `init.php`) — its
+  crontab or a scheduled task of the WHMCS site.
+- Installs where the WHMCS code is **root-owned**: the PHP worker account (e.g.
+  `www-data`) or a dedicated account. It must not be root. The code stays root-owned,
+  so that account still cannot modify it. If the account has no writable home
+  directory, set `HOSTEDAI_LOCK_DIR` to a directory it owns (mode 0700).
+
+Replace the PHP binary path and WHMCS root to match your environment.
 
 ```cron
 # Monthly billing — runs on the 1st of each month at midnight
-0 0 1 * * /usr/bin/php /var/www/whmcs/crons/hostedai_cron.php
+0 0 1 * * /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_cron.php
 
 # Hourly billing + balance checks — runs every hour
-0 * * * * /usr/bin/php /var/www/whmcs/crons/hostedai_hourly_cron.php
+0 * * * * /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_hourly_cron.php
 ```
+
+If the entries must live in the **root** crontab, drop privileges explicitly to that
+non-root `<cron-user>` and log to a root-owned directory (create it once:
+`mkdir -m 755 /var/log/hostedai`):
+
+```cron
+0 0 1 * * runuser -u <cron-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_cron.php >> /var/log/hostedai/monthly.log 2>&1
+0 * * * * runuser -u <cron-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_hourly_cron.php >> /var/log/hostedai/hourly.log 2>&1
+```
+
+> **Never run the crons as root.** They load WHMCS code that the web user can modify,
+> so a root cron turns any WHMCS compromise into root on the server. Both scripts exit
+> with `refusing to run as root` when started as root. Do not log to `/tmp`.
+>
+> Schedule each cron **once**. Both take an exclusive lock, so overlapping runs (for
+> example a Plesk task plus a system cron) skip instead of double-invoicing, but the
+> second schedule is still redundant.
 
 > **Use the right PHP binary.** The cron runs under the **CLI** PHP, which must be a
 > version your WHMCS supports (WHMCS 9.0: **8.2 / 8.3 / 8.4**) with the **ionCube Loader
@@ -427,6 +459,62 @@ current mode.
 
 ---
 
+## Upgrading to this release
+
+This release closes account-takeover and privilege issues found in the December 2026
+security audit (see `CHANGELOG.md`). After deploying the files:
+
+1. **Move the crons off root.** Remove the `hostedai_cron.php` /
+   `hostedai_hourly_cron.php` lines from the root crontab and schedule them as the
+   WHMCS site user ([Register cron jobs](#2-register-cron-jobs)). Until you do, the
+   crons exit with `refusing to run as root` and **no billing runs**.
+2. **Remove the old lock directory** the root cron left in the temp dir:
+   `rm -rf /tmp/hostedai-*`. Locks now live in the cron user's home
+   (`~/.hostedai-locks/`). If that home is not writable, set `HOSTEDAI_LOCK_DIR` in the
+   cron entry to a directory the cron user owns (mode 0700); the cron will not fall back
+   to the shared `/tmp`.
+3. **Fix file ownership.** The module, cron and hook files must belong to the site
+   user, not `www-data`:
+   `chown -R <site-user>:<group> <whmcs>/modules/servers/hostedai <whmcs>/crons/hostedai_*.php <whmcs>/includes/hooks/hostedai_wallet.php`.
+   `deploy.sh` does this on every deploy from now on.
+4. **Enable WHMCS email verification**: Configuration → System Settings → General
+   Settings → **Security** → *Email Verification*. Without a verified email, ordering
+   with an email that already has a hosted·ai account is refused.
+5. **Review sub-user permissions.** WHMCS sub-users now need *Perform Single Sign-On*
+   to use the Login button.
+6. **Restrict the API key** to the WHMCS server's IP in the hosted·ai admin panel.
+
+Existing services keep working: each binds its hosted·ai login on the first Login click
+(see below). New tables `mod_hostedai_identity` and `mod_hostedai_cleanup` and the
+`hai_email` column are created automatically.
+
+---
+
+## Client Login (single sign-on)
+
+The client-area **Login** button signs the client in to the hosted·ai panel without a
+password. Rules:
+
+- The login is the hosted·ai user **bound to the service at provisioning**
+  (`mod_hostdaiteam_details.hai_email`), not the client's current WHMCS email — editing
+  the WHMCS profile email changes nothing.
+- The link is scoped to the service's team (`POST /login-link`, platform 3.0+). On older
+  platforms the module first checks that the user is an active member of that team.
+- Only the account owner, an admin using *Login as Client*, or a sub-user with
+  *Perform Single Sign-On* may use it. The request needs the session's CSRF token.
+- A service moved to another client is refused until an admin re-assigns its identity
+  (`uid` and `hai_email` in `mod_hostdaiteam_details`).
+- **Provisioning:** if a hosted·ai account with the client's email **already exists**,
+  the module links it only when the client proved they own that email — another of
+  their services on the same server is bound to that account, or the owner's WHMCS
+  email is verified. Otherwise provisioning fails with *"this email already belongs to
+  a hosted·ai account"* and the new team is removed.
+- **Services created before this release** bind on their first Login click, only to
+  the single member created together with the team, and only if that member's email
+  matches the client's. Otherwise the click is refused and the admin sets `hai_email`.
+
+---
+
 ## Cron Jobs
 
 ### Monthly Cron — `crons/hostedai_cron.php`
@@ -511,17 +599,50 @@ Table: `mod_hostdaiteam_details`
 | `suspended_reason` | VARCHAR NULL | `balance_zero`, `invoice_overdue`, or NULL |
 | `last_billed_at` | DATETIME NULL | UTC key of the last clock hour billed (hourly idempotency) |
 | `low_balance_notified_at` | DATETIME NULL | Timestamp of last low-balance warning email |
+| `hai_email` | VARCHAR NULL | hosted·ai login bound to the service (Login button) |
 | `created_at` | DATETIME | Row creation time |
 | `updated_at` | DATETIME | Last modification time |
 
 New installations get all columns at table creation time. On existing installations,
 `insert_teamDetail()` adds `billing_mode`, `suspended_reason`, and `last_billed_at`
 on first provisioning; `ensureWalletColumns()` (called by the hourly cron) adds
-`low_balance_notified_at`. All guards are idempotent.
+`low_balance_notified_at` and `hai_email`. All guards are idempotent.
+
+Table: `mod_hostedai_identity` — hosted·ai accounts a client has proven they own
+(`uid`, `server_id`, `email`, `hai_user_id`). Lets a client who terminated their only
+service order again without re-verifying.
+
+Table: `mod_hostedai_cleanup` — teams a refused provisioning could not delete
+(`teamid`, `server_id`, `sid`, `attempts`). The hourly cron retries suspend + delete
+(up to 20 teams / 120 s per run) and removes the row once the team is gone.
 
 ---
 
 ## Troubleshooting
+
+**Activity log: `no private lock directory`.** The cron user's home is not writable.
+Set `HOSTEDAI_LOCK_DIR=/path/owned/by/cron-user` in the cron entry.
+
+**Cron log says `refusing to run as root`.** Schedule it as the WHMCS site user — see
+[Upgrading](#upgrading-to-this-release).
+
+**Activity log: `lock directory … is not a private directory owned by this user`.**
+The lock directory (`~/.hostedai-locks/hostedai-*` of the cron user, or under
+`HOSTEDAI_LOCK_DIR`) was created by another user — typically an old root cron — or has
+group/other access. Remove that directory; the cron recreates it with mode 0700.
+
+**Provisioning fails: `this email already belongs to a hosted·ai account`.** The
+client's email belongs to an existing hosted·ai user and ownership is not proven. Have
+the client verify their WHMCS email (needs WHMCS email verification enabled), then
+accept the order again. The refused team is removed automatically; check the activity
+log for `hostedai cleanup` if the platform was unreachable.
+
+**Login button: `Unable to generate secure login link. Please contact support.`** The
+service has no bound hosted·ai login and none can be derived (created before this
+release and the original member left, or the email differs), or it was moved to
+another client. Set `hai_email` (and `uid`) in `mod_hostdaiteam_details` for that
+service. A sub-user without *Perform Single Sign-On* gets *"You do not have permission
+to sign in to this service."*
 
 **Test Connection fails.** Verify the server's hostname and API token. The token
 must have admin-level privileges. Check that the WHMCS server can reach the

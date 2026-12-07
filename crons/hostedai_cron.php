@@ -10,6 +10,14 @@ if (PHP_SAPI !== 'cli') {
     exit('Forbidden');
 }
 
+// Never as root: WHMCS bootstrap code is writable by the web/site user, so a root cron
+// would turn any WHMCS compromise into root. Run it as the WHMCS site user.
+if (function_exists('posix_geteuid') && posix_geteuid() === 0 && getenv('HOSTEDAI_ALLOW_ROOT') !== '1') {
+    fwrite(STDERR, "hostedai cron: refusing to run as root. Run it as the WHMCS site user "
+        . "(e.g. runuser -u <site-user> -- php " . __FILE__ . "). See README, \"Cron jobs\".\n");
+    exit(1);
+}
+
 $whmcspath = "";
 if (file_exists(dirname(__FILE__) . "/config.php"))
     require_once dirname(__FILE__) . "/config.php";
@@ -43,6 +51,9 @@ function hostedaiHelperForService($sid)
         'serverpassword' => decrypt($server->password),
     ]);
 }
+
+// One run at a time: the Plesk task and a system cron may overlap (double invoices on the 1st).
+$lockFd = Helper::acquireCronLock('monthly_cron', 'HostedAI Cron');
 
 try {
     logActivity("HostedAI Cron started on " . date('Y-m-d H:i:s'));
@@ -433,14 +444,22 @@ try {
                 $isSuspended = $svc && $svc->domainstatus === 'Suspended';
 
                 if ($daysDiff > $terminate_days && $isSuspended) {
-                    $helper->suspendTerminate_service($invoice->sid , $invoice->pid , 'ModuleTerminate');
-                    logActivity("Service ID {$invoice->sid} TERMINATED - Days since invoice: {$daysDiff} (Limit: {$terminate_days})");
+                    $res = $helper->suspendTerminate_service($invoice->sid , $invoice->pid , 'ModuleTerminate');
+                    if (($res['result'] ?? '') === 'success') {
+                        logActivity("Service ID {$invoice->sid} TERMINATED - Days since invoice: {$daysDiff} (Limit: {$terminate_days})");
+                    } else {
+                        logActivity("Service ID {$invoice->sid} terminate FAILED - will retry next run: " . ($res['message'] ?? json_encode($res)));
+                    }
                 } elseif ($daysDiff > $suspend_days && !$isSuspended) {
-                    $helper->suspendTerminate_service($invoice->sid, $invoice->pid, 'ModuleSuspend');
-                    Capsule::table('mod_hostdaiteam_details')
-                        ->where('sid', $invoice->sid)
-                        ->update(['suspended_reason' => 'invoice_overdue', 'updated_at' => date('Y-m-d H:i:s')]);
-                    logActivity("Service ID {$invoice->sid} SUSPENDED - Days since invoice: {$daysDiff} (Limit: {$suspend_days})");
+                    $res = $helper->suspendTerminate_service($invoice->sid, $invoice->pid, 'ModuleSuspend');
+                    if (($res['result'] ?? '') === 'success') {
+                        Capsule::table('mod_hostdaiteam_details')
+                            ->where('sid', $invoice->sid)
+                            ->update(['suspended_reason' => 'invoice_overdue', 'updated_at' => date('Y-m-d H:i:s')]);
+                        logActivity("Service ID {$invoice->sid} SUSPENDED - Days since invoice: {$daysDiff} (Limit: {$suspend_days})");
+                    } else {
+                        logActivity("Service ID {$invoice->sid} suspend FAILED - will retry next run: " . ($res['message'] ?? json_encode($res)));
+                    }
                 }
             } else {
                 logActivity("Service ID {$invoice->sid} - Product found but config options missing.");

@@ -4,7 +4,7 @@
 <div class="container">
 
     <div class="panel panel-primary">
-        <div class="panel-heading"><p>Overview</p> <button class="btn btn-primary otl-login-btn" data-service-id="{$serviceId}" data-user-email="{$userEmail}" data-static-url="{$loginURL}">Login</button> </div>
+        <div class="panel-heading"><p>Overview</p> <button class="btn btn-primary otl-login-btn" data-service-id="{$serviceId|escape}" data-static-url="{$loginURL|escape}" data-token="{$token|escape}">Login</button> </div>
         <div class="panel-body overview-main">
             <div class="row">
                 {foreach from=$resourcesData key=key item=item}
@@ -44,7 +44,7 @@
                 {if $walletLastBilled}
                 <div class="col-sm-4">
                     <p class="text-muted" style="margin-bottom:2px">Last Billed</p>
-                    <h4 style="margin-top:0;font-size:14px">{$walletLastBilled}</h4>
+                    <h4 style="margin-top:0;font-size:14px">{$walletLastBilled|escape}</h4>
                 </div>
                 {/if}
             </div>

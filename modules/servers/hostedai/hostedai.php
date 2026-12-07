@@ -8,7 +8,7 @@ if (!defined("WHMCS")) {
     die("This file cannot be accessed directly");
 }
 
-define('HOSTEDAI_MODULE_VERSION', '3.0.0');
+define('HOSTEDAI_MODULE_VERSION', '3.0.1');
 
 function hostedai_MetaData()
 {
@@ -398,12 +398,34 @@ function hostedai_CreateAccount(array $params)
         $billingMode = $params['configoption10'] ?: 'monthly';
         $helper->ensureWalletColumns();
 
+        // POST /team silently adds an EXISTING hosted·ai user with this email as an active
+        // team_admin. A client could register in WHMCS with someone else's email and get a
+        // sign-in as that person, so an existing account is linked only when this client has
+        // proven they own the email. Otherwise the new team is removed again.
+        $identity = $helper->checkProvisionedIdentity($teamId, $email, $userId, $serviceId);
+        if ($identity !== true) {
+            logActivity("hostedai CreateAccount: service {$serviceId} refused — {$identity}; removing team {$teamId}");
+            // Suspend first so nobody can use the team even if the delete fails.
+            $suspended = ($helper->suspendHostedaiTeam($teamId)['httpcode'] ?? 0) == 200;
+            $deleted   = $helper->terminateHostedaiTeam($teamId);
+            if (($deleted['httpcode'] ?? 0) != 200) {
+                $queued = $helper->queueTeamCleanup($teamId, $params['serverid'] ?? 0, $serviceId);
+                logActivity("hostedai CreateAccount: team {$teamId} (service {$serviceId}, "
+                    . ($suspended ? "suspended" : "NOT suspended") . ") could not be deleted (HTTP "
+                    . (int) ($deleted['httpcode'] ?? 0) . ") — "
+                    . ($queued ? "queued; the hourly cron retries" : "ORPHAN: suspend and remove it manually"));
+            }
+            return 'Provisioning refused: this email already belongs to a hosted·ai account. '
+                . 'Verify the email address in WHMCS, or ask support to link the account.';
+        }
+        $helper->recordIdentity($userId, $params['serverid'] ?? 0, $email, $helper->lastMemberId);
+
         // Record the team linkage in WHMCS. The team already exists upstream at
         // this point, so if either local write fails we remove it — leaving an
         // orphaned hosted·ai team while reporting success would cause a duplicate
         // team on the next provisioning retry.
         $cfResult = $helper->insert_hostedai_custom_fields_value($serviceId, $pid, ["team_id" => $teamId]);
-        $tdResult = $helper->insert_teamDetail($userId, $serviceId, $pid, $teamId, 'insert', $billingMode);
+        $tdResult = $helper->insert_teamDetail($userId, $serviceId, $pid, $teamId, 'insert', $billingMode, $email);
 
         if ($cfResult !== 'success' || $tdResult !== true) {
             logActivity("hostedai CreateAccount: WHMCS linkage failed after creating team {$teamId} — rolling back");
@@ -1016,7 +1038,6 @@ function hostedai_ClientArea(array $params)
                             'resourcesData' => $resourceOverviewData,
                             'loginURL' => $loginURL,
                             'serviceId' => $params['serviceid'],
-                            'userEmail' => $params['clientsdetails']['email'],
                             'assets' => $assets,
                             'LANG' => $_ADDONLANG
                         ), $walletVars),
@@ -1042,7 +1063,8 @@ function hostedai_ClientArea(array $params)
         return array(
             'tabOverviewReplacementTemplate' => 'error.tpl',
             'templateVariables' => array(
-                'usefulErrorHelper' => $e->getMessage(),
+                // Generic text only: exception messages can carry internal hostnames/API detail.
+                'usefulErrorHelper' => 'Unable to load the service details right now.',
             ),
         );
     }

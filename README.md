@@ -11,17 +11,25 @@ Integrate your WHMCS Billing platform with hosted·ai
 
 ## Uploading Module Files
 
-Download the `main.zip` file and SCP to your WHMCS server, or clone it directly from github with the following command from within your WHMCS web directory. To grab the latest version:
+Install a **released version**. `main` is the development branch and may contain unreleased
+changes. Download the source archive of the latest release from
+[Releases](https://github.com/hosted-ai/hostedai-whmcs/releases/latest) and copy it to your
+WHMCS server, or check out the release tag:
 
 ```plaintext git clone
- git clone https://github.com/hosted-ai/hostedai-whmcs.git
+git clone --branch v3.0.1 --depth 1 https://github.com/hosted-ai/hostedai-whmcs.git
 ```
 
-Navigate into the extracted folder:
+Replace `v3.0.1` with the latest tag. Then go into the extracted folder:
 
 ```plaintext
 cd hostedai-whmcs
 ```
+
+> **Upgrading to 3.0.1?** See the [release notes](docs/release-notes/3.0.1.md) and follow the upgrade steps in the
+> [Administrator Guide](docs/ADMINISTRATOR_GUIDE.md#upgrading-to-this-release): the
+> crons must move off root, and the module files must belong to the WHMCS site user.
+> The guide's `deploy/deploy.sh` flow does the file part for you.
 
 Upload the cron scripts to the `<whmcs_dir>/crons/` directory on your server.
 `hostedai_cron.php` runs the monthly billing; `hostedai_hourly_cron.php` runs the
@@ -44,6 +52,10 @@ Upload the `hostedai` folder to the `<whmcs_dir>/modules/servers/` directory on 
 ```plaintext example
 cp -rv modules/ /<whmcs_path>/
 ```
+
+Copy as (or `chown` afterwards to) the **WHMCS site user** — the owner of
+`<whmcs_path>/init.php` — so the web-server user (`www-data`) cannot modify the module or
+cron files.
 
 ```plaintext Expected Output
 # cp -rv modules/ ../
@@ -166,6 +178,21 @@ You will need to set up a custom cron job to generate bills and create invoices,
 
 For example:
 0 0 * * * /usr/bin/php8.3 /var/www/clients/client1/web1/web/crons/hostedai_cron.php
+
+> **Cron jobs must not run as root.** Run both crons as a non-root account that can read
+> WHMCS — normally the WHMCS site user (owner of `init.php`); where WHMCS is root-owned,
+> the PHP worker or a dedicated account (see the Administrator Guide). From the root
+> crontab, drop privileges explicitly:
+>
+> ```plaintext
+> 0 * * * * runuser -u <cron-user> -- /usr/bin/php8.3 <whmcs>/crons/hostedai_hourly_cron.php >> /var/log/hostedai/hourly.log 2>&1
+> 0 0 1 * * runuser -u <cron-user> -- /usr/bin/php8.3 <whmcs>/crons/hostedai_cron.php >> /var/log/hostedai/monthly.log 2>&1
+> ```
+>
+> Both scripts exit with an error when started as root (the WHMCS code they load is
+> writable by the web user, so a root cron turns any WHMCS compromise into root). Write
+> logs to a root-owned directory such as `/var/log/hostedai`, not `/tmp`. The module files
+> should belong to the site user, not to the web-server user (`www-data`).
 
 > **PHP version for the cron:** use a CLI PHP your WHMCS supports, with the ionCube
 > Loader enabled for CLI. **WHMCS 9.0 requires PHP 8.2+** (8.2/8.3/8.4) and does **not**

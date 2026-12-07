@@ -141,6 +141,20 @@ echo "╚═══════════════════════�
 # Create backup and tmp dirs in one round-trip
 ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "mkdir -p ${BACKUP_DIR} ${TMP_DIR}"
 
+# Deployed files take the owner of the WHMCS code (init.php): the site user on Plesk/cPanel,
+# or root on installs where application code is root-owned. Never a web-server account —
+# the crons run this code, so the PHP worker must not be able to modify it.
+# Override with WHMCS_FILE_OWNER=user:group.
+SITE_OWNER="${WHMCS_FILE_OWNER:-$(ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo stat -c '%U:%G' ${REMOTE_ROOT}/init.php")}"
+case "${SITE_OWNER%%:*}" in
+    "" )
+        echo "Error: could not determine the owner of ${REMOTE_ROOT}/init.php" >&2; exit 1 ;;
+    www-data|apache|nginx|nobody|httpd|wwwrun|_www )
+        echo "Error: ${REMOTE_ROOT}/init.php is owned by web-server account '${SITE_OWNER}'." >&2
+        echo "       Refusing to give it the module code. Set WHMCS_FILE_OWNER=user:group (e.g. root:root)." >&2
+        exit 1 ;;
+esac
+
 for FILE in "${FILES[@]}"; do
     if [ ! -f "${FILE}" ]; then
         echo "  SKIP   ${FILE} (not found locally)"
@@ -154,7 +168,9 @@ for FILE in "${FILES[@]}"; do
     # Backup — distinguish "new file" from actual errors.
     # If the remote file exists and backup fails (disk full, perms), abort loudly.
     echo -n "  backup ${FILE} ... "
-    if ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "test -f ${REMOTE_FILE}"; then
+    # sudo: the WHMCS docroot is usually not readable by the deploy user, and a plain
+    # `test -f` then reported every file as "new" and skipped the backup.
+    if ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo test -f ${REMOTE_FILE}"; then
         ssh "${SSH_OPTS[@]}" "${SSH_HOST}" \
             "mkdir -p \$(dirname ${BACKUP_FILE}) && sudo cp ${REMOTE_FILE} ${BACKUP_FILE} && echo ok"
     else
@@ -166,7 +182,7 @@ for FILE in "${FILES[@]}"; do
     ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "mkdir -p \$(dirname ${TMP_FILE})"
     scp "${SSH_OPTS[@]}" "${FILE}" "${SSH_HOST}:${TMP_FILE}"
     ssh "${SSH_OPTS[@]}" "${SSH_HOST}" \
-        "sudo cp ${TMP_FILE} ${REMOTE_FILE} && sudo chmod 644 ${REMOTE_FILE} && echo ok"
+        "sudo mkdir -p \$(dirname ${REMOTE_FILE}) && sudo cp ${TMP_FILE} ${REMOTE_FILE} && sudo chown ${SITE_OWNER} ${REMOTE_FILE} && sudo chmod 644 ${REMOTE_FILE} && echo ok"
 
     DEPLOYED+=("${FILE}")
 done

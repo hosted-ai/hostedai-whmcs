@@ -10,6 +10,14 @@ if (PHP_SAPI !== 'cli') {
     exit('Forbidden');
 }
 
+// Never as root: WHMCS bootstrap code is writable by the web/site user, so a root cron
+// would turn any WHMCS compromise into root. Run it as the WHMCS site user.
+if (function_exists('posix_geteuid') && posix_geteuid() === 0 && getenv('HOSTEDAI_ALLOW_ROOT') !== '1') {
+    fwrite(STDERR, "hostedai cron: refusing to run as root. Run it as the WHMCS site user "
+        . "(e.g. runuser -u <site-user> -- php " . __FILE__ . "). See README, \"Cron jobs\".\n");
+    exit(1);
+}
+
 $whmcspath = "";
 if (file_exists(dirname(__FILE__) . "/config.php"))
     require_once dirname(__FILE__) . "/config.php";
@@ -50,21 +58,7 @@ function hostedaiHelperForService($sid)
 // world-writable /tmp path, so another local user cannot pre-create/squat the file and
 // silently stall billing. A failure to OPEN the lock is treated as an error (loud,
 // non-zero exit) — only a genuinely held lock is a quiet "already running" exit.
-$lockDir = sys_get_temp_dir() . '/hostedai-' . substr(md5(__DIR__), 0, 12);
-if (!is_dir($lockDir)) {
-    @mkdir($lockDir, 0700, true);
-}
-$lockFile = $lockDir . '/hourly_cron.lock';
-$lockFd   = fopen($lockFile, 'c');
-if (!$lockFd) {
-    logActivity('HostedAI Hourly Cron: ERROR — cannot open lock file ' . $lockFile . '; aborting to avoid unguarded billing.');
-    exit(1);
-}
-if (!flock($lockFd, LOCK_EX | LOCK_NB)) {
-    logActivity('HostedAI Hourly Cron: another instance is running, exiting.');
-    fclose($lockFd);
-    exit(0);
-}
+$lockFd = Helper::acquireCronLock('hourly_cron', 'HostedAI Hourly Cron');
 
 try {
     logActivity("HostedAI Hourly Cron started on " . date('Y-m-d H:i:s'));
@@ -100,8 +94,25 @@ try {
         // debt in a mode that is "no debt by design". The balance check below still runs
         // (top-up + the InvoicePaid hook handle reactivation).
         if (($team->suspended_reason ?? '') === 'balance_zero') {
-            $shouldBill = false;
-            logActivity("Hourly cron: TeamID {$team->teamid} suspended (balance_zero) — skipping usage billing");
+            // Reconcile: Active in WHMCS (e.g. an admin unsuspended it) and running on the
+            // platform → the flag is stale; clear it and bill normally instead of waiting for
+            // the next payment. Any doubt (API error, team still suspended) keeps the flag.
+            $reconciled = false;
+            if (Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus') === 'Active') {
+                $td = $teamHelper ? $teamHelper->getTeamDetail($team->teamid) : null;
+                if (is_array($td) && ($td['httpcode'] ?? 0) == 200 && isset($td['result']->team)
+                    && empty($td['result']->team->is_suspended)) {
+                    Capsule::table('mod_hostdaiteam_details')->where('sid', $team->sid)
+                        ->update(['suspended_reason' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+                    $team->suspended_reason = null;
+                    $reconciled = true;
+                    logActivity("Hourly cron: service {$team->sid} is active and running — stale balance_zero cleared, billing resumes");
+                }
+            }
+            if (!$reconciled) {
+                $shouldBill = false;
+                logActivity("Hourly cron: TeamID {$team->teamid} suspended (balance_zero) — skipping usage billing");
+            }
         }
 
         // Bill the previous COMPLETE clock hour (UTC), aligned to the wall clock rather
@@ -258,6 +269,14 @@ try {
                     ? floatval($product->configoption11)
                     : 1.00;
                 $currentReason = $team->suspended_reason ?? '';
+                // Non-wallet reasons ('external' = admin, 'invoice_overdue' = monthly dunning) are
+                // stale once the service is active again: drop them so the wallet logic applies.
+                if (in_array($currentReason, ['external', 'invoice_overdue'], true)
+                    && Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus') !== 'Suspended') {
+                    Capsule::table('mod_hostdaiteam_details')->where('sid', $team->sid)
+                        ->update(['suspended_reason' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+                    $currentReason = '';
+                }
 
                 // Auto top-up: proactively raise an Add Funds invoice when the wallet
                 // dips below the configured threshold (set above Min Wallet Balance so
@@ -280,15 +299,48 @@ try {
                 // couldn't cover this hour's charge (insufficient funds — the common case,
                 // since an hourly charge is normally far above the min-balance floor), or
                 // the balance has drained to/below the floor. Prepaid has no day-based grace.
-                if (($walletInsufficient || $balance <= $minBalance) && $currentReason !== 'balance_zero') {
-                    $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
-                    Capsule::table('mod_hostdaiteam_details')
-                        ->where('sid', $team->sid)
-                        ->update(['suspended_reason' => 'balance_zero', 'updated_at' => date('Y-m-d H:i:s')]);
+                if (($walletInsufficient || $balance <= $minBalance) && ($currentReason === '' || $currentReason === null)) {
                     $why = $walletInsufficient
                         ? "wallet \${$balance} cannot cover the hourly charge"
                         : "balance \${$balance} ≤ threshold \${$minBalance}";
-                    logActivity("Hourly cron: Suspended service {$team->sid} (TeamID {$team->teamid}) — {$why}");
+                    // Already suspended in WHMCS AND confirmed suspended on the platform: just record
+                    // the reason. A WHMCS status alone is not proof — the team could still run.
+                    $whmcsStatus  = Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus');
+                    $platformDown = false;
+                    if ($whmcsStatus === 'Suspended') {
+                        $svcHelper = hostedaiHelperForService($team->sid);
+                        $td = $svcHelper ? $svcHelper->getTeamDetail($team->teamid) : null;
+                        $platformDown = is_array($td) && ($td['httpcode'] ?? 0) == 200
+                            && !empty($td['result']->team->is_suspended);
+                    }
+                    if ($whmcsStatus === 'Suspended') {
+                        // Suspended by someone else (admin / dunning). Make sure the team is down too,
+                        // then record 'external', NOT 'balance_zero': only wallet suspensions may be
+                        // lifted by a top-up. If enforcing fails, leave the reason empty to retry.
+                        $enforced = $platformDown
+                            || (($helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend')['result'] ?? '') === 'success');
+                        if ($enforced) {
+                            Capsule::table('mod_hostdaiteam_details')
+                                ->where('sid', $team->sid)
+                                ->update(['suspended_reason' => 'external', 'updated_at' => date('Y-m-d H:i:s')]);
+                            logActivity("Hourly cron: service {$team->sid} already suspended outside the wallet — not auto-unsuspendable");
+                        } else {
+                            logActivity("Hourly cron: FAILED to suspend service {$team->sid} (TeamID {$team->teamid}) on the platform; will retry next run");
+                        }
+                        continue;
+                    }
+                    $suspend = $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
+                    if (($suspend['result'] ?? '') === 'success') {
+                        Capsule::table('mod_hostdaiteam_details')
+                            ->where('sid', $team->sid)
+                            ->update(['suspended_reason' => 'balance_zero', 'updated_at' => date('Y-m-d H:i:s')]);
+                        logActivity("Hourly cron: Suspended service {$team->sid} (TeamID {$team->teamid}) — {$why}");
+                    } else {
+                        // Leave suspended_reason unset so billing continues and the next run retries;
+                        // marking it 'balance_zero' here would stop billing a still-running team.
+                        logActivity("Hourly cron: FAILED to suspend service {$team->sid} (TeamID {$team->teamid}) — {$why}; will retry next run: "
+                            . ($suspend['message'] ?? json_encode($suspend)));
+                    }
                 } elseif (!$walletInsufficient && $balance > $minBalance && $balance <= $minBalance * 2) {
                     // Low balance warning — send at most once per 24 hours
                     $lastNotified = $team->low_balance_notified_at ?? null;
@@ -305,6 +357,10 @@ try {
             }
         }
     }
+
+    // Teams a refused provisioning could not delete: retry until the platform confirms.
+    // Runs after billing and is bounded, so an unreachable server cannot delay billing.
+    Helper::processCleanupQueue();
 
     logActivity("HostedAI Hourly Cron completed on " . date('Y-m-d H:i:s'));
 
