@@ -1419,7 +1419,15 @@ class Helper
                 ->pluck('mod_hostdaiteam_details.teamid');
             foreach ($legacyTeams as $legacyTeam) {
                 $m = $this->provisionedMember($legacyTeam);
-                if ($m && (string) ($m->user->id ?? '') === (string) $haiUserId) {
+                if (!$m || (string) ($m->user->id ?? '') !== (string) $haiUserId) {
+                    continue;
+                }
+                // Only if that account was CREATED with the legacy team — an older account may
+                // have been attached by the platform when someone ordered with its email.
+                $t = $this->getTeamDetail($legacyTeam);
+                $teamCreated = self::preciseTime($t['result']->team->created_at ?? '');
+                $userCreated = self::preciseTime($m->user->created_at ?? '');
+                if ($teamCreated !== null && $userCreated !== null && $userCreated >= $teamCreated) {
                     return true;
                 }
             }

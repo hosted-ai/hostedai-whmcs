@@ -252,6 +252,14 @@ try {
                     ? floatval($product->configoption11)
                     : 1.00;
                 $currentReason = $team->suspended_reason ?? '';
+                // Non-wallet reasons ('external' = admin, 'invoice_overdue' = monthly dunning) are
+                // stale once the service is active again: drop them so the wallet logic applies.
+                if (in_array($currentReason, ['external', 'invoice_overdue'], true)
+                    && Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus') !== 'Suspended') {
+                    Capsule::table('mod_hostdaiteam_details')->where('sid', $team->sid)
+                        ->update(['suspended_reason' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+                    $currentReason = '';
+                }
 
                 // Auto top-up: proactively raise an Add Funds invoice when the wallet
                 // dips below the configured threshold (set above Min Wallet Balance so
@@ -274,15 +282,37 @@ try {
                 // couldn't cover this hour's charge (insufficient funds — the common case,
                 // since an hourly charge is normally far above the min-balance floor), or
                 // the balance has drained to/below the floor. Prepaid has no day-based grace.
-                if (($walletInsufficient || $balance <= $minBalance) && $currentReason !== 'balance_zero') {
+                if (($walletInsufficient || $balance <= $minBalance) && ($currentReason === '' || $currentReason === null)) {
                     $why = $walletInsufficient
                         ? "wallet \${$balance} cannot cover the hourly charge"
                         : "balance \${$balance} ≤ threshold \${$minBalance}";
-                    // Already suspended in WHMCS (admin / dunning): just record the reason.
-                    $whmcsStatus = Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus');
-                    $suspend = $whmcsStatus === 'Suspended'
-                        ? ['result' => 'success']
-                        : $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
+                    // Already suspended in WHMCS AND confirmed suspended on the platform: just record
+                    // the reason. A WHMCS status alone is not proof — the team could still run.
+                    $whmcsStatus  = Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus');
+                    $platformDown = false;
+                    if ($whmcsStatus === 'Suspended') {
+                        $svcHelper = hostedaiHelperForService($team->sid);
+                        $td = $svcHelper ? $svcHelper->getTeamDetail($team->teamid) : null;
+                        $platformDown = is_array($td) && ($td['httpcode'] ?? 0) == 200
+                            && !empty($td['result']->team->is_suspended);
+                    }
+                    if ($whmcsStatus === 'Suspended') {
+                        // Suspended by someone else (admin / dunning). Make sure the team is down too,
+                        // then record 'external', NOT 'balance_zero': only wallet suspensions may be
+                        // lifted by a top-up. If enforcing fails, leave the reason empty to retry.
+                        $enforced = $platformDown
+                            || (($helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend')['result'] ?? '') === 'success');
+                        if ($enforced) {
+                            Capsule::table('mod_hostdaiteam_details')
+                                ->where('sid', $team->sid)
+                                ->update(['suspended_reason' => 'external', 'updated_at' => date('Y-m-d H:i:s')]);
+                            logActivity("Hourly cron: service {$team->sid} already suspended outside the wallet — not auto-unsuspendable");
+                        } else {
+                            logActivity("Hourly cron: FAILED to suspend service {$team->sid} (TeamID {$team->teamid}) on the platform; will retry next run");
+                        }
+                        continue;
+                    }
+                    $suspend = $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
                     if (($suspend['result'] ?? '') === 'success') {
                         Capsule::table('mod_hostdaiteam_details')
                             ->where('sid', $team->sid)
