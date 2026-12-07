@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- **Login button could sign a client in as another hosted·ai user.** `ajax.php` sent the client's current WHMCS email to `/create-otl`, which issues a token for any existing user with that email. A client could set their WHMCS profile email to another platform user's address and sign in as that user. The module now stores the hosted·ai email at provisioning (`mod_hostdaiteam_details.hai_email`) and signs in through the team-scoped `/login-link` (platform 3.0+), which accepts only active members of the service's team. On platforms without `/login-link`, `/create-otl` is used only after the module confirms that the email is an active member of the team. Services created before this release bind their email on the first verified login.
+- `ajax.php` now requires the session CSRF token. The fallback login URL comes from the product config instead of the request.
+- `curlCall()` no longer follows redirects. curl re-sent the `x-api-key` header to the redirect target, including another host or plain http.
+- Login tokens and password fields are masked in the WHMCS module log.
+- `error.tpl` and the `manage.tpl` attributes are escaped. The client-area error page shows generic text instead of the exception message.
+
+### Fixed
+- **A failed suspend left the team running and unbilled.** Both crons set `suspended_reason` and logged "Suspended" even when `ModuleSuspend` failed. For prepaid services, `balance_zero` then stopped hourly billing while the team kept running, and the suspend was never retried. Both crons now record a suspend or terminate only after it succeeds; a failure is logged and retried on the next run. The `InvoicePaid` hook keeps `balance_zero` when `ModuleUnsuspend` fails, so the next payment retries.
+
 ## [3.0.0] - 2026-12-04
 
 > Module release for platform **3.0 (Dione)**: the module version now tracks the platform major/minor again. WHMCS 2.4.4 cannot suspend teams on Dione (see Fixed), so Dione panels need this release. `HOSTEDAI_MODULE_VERSION` was still `2.4.3` after the 2.4.4 release; it now reads `3.0.0`.
