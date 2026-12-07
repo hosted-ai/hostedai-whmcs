@@ -6,21 +6,67 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Security
-- **Login button could sign a client in as another hosted·ai user.** `ajax.php` sent the client's current WHMCS email to `/create-otl`, which issues a token for any existing user with that email. A client could set their WHMCS profile email to another platform user's address and sign in as that user. The module now stores the hosted·ai email at provisioning (`mod_hostdaiteam_details.hai_email`) and signs in through the team-scoped `/login-link` (platform 3.0+), which accepts only active members of the service's team. On platforms without `/login-link`, `/create-otl` is used only after the module confirms that the email is an active member of the team. Services created before this release bind on their first login, and only to the one active team member who was created together with the team (invited within 10 s of the team's creation) and whose email matches the client's. If there is no such member, or the service was moved to another client, login is refused until an admin sets `hai_email` and `uid` in `mod_hostdaiteam_details`.
-- **Ordering with someone else's email linked their existing hosted·ai account.** `POST /team` silently adds an existing platform user with the member email as an active team_admin, so a client who registered in WHMCS with another person's email got a sign-in as that person. `CreateAccount` now links an existing account only when the client has proven they own the email: another of their services is already bound to it, or the account owner's WHMCS login email is verified. Otherwise the new team is suspended and deleted, and provisioning fails with a clear message. **Upgrade step:** enable WHMCS email verification (General Settings → Security) so existing hosted·ai users can buy through WHMCS.
-- WHMCS sub-users need the "Perform Single Sign-On" (`productsso`) permission to use the Login button. Before this, any user on the client account could sign in as the account owner's hosted·ai user.
-- `ajax.php` now requires the session CSRF token. The fallback login URL comes from the product config instead of the request.
-- `curlCall()` no longer follows redirects. curl re-sent the `x-api-key` header to the redirect target, including another host or plain http.
-- Login tokens and password fields are masked in the WHMCS module log.
-- `error.tpl` and the `manage.tpl` attributes are escaped. The client-area error page shows generic text instead of the exception message.
+> Security hardening release, proposed as **3.1.0**. It is the outcome of an internal
+> security review of the module (December 2026). It tightens how client single sign-on
+> identifies the hosted·ai user, how billing reacts to platform errors, and how the
+> crons run on the server. **Three upgrade steps** are required; see
+> [Upgrading to this release](docs/ADMINISTRATOR_GUIDE.md#upgrading-to-this-release).
 
-- **Crons refuse to run as root.** `hostedai_cron.php` and `hostedai_hourly_cron.php` exit with an error when started as root: they load WHMCS code that the web user can modify, so a root cron turned any WHMCS compromise into root. **Upgrade step:** run both crons as the WHMCS site user (see README, "Cron jobs"); `HOSTEDAI_ALLOW_ROOT=1` overrides this, but do not use it in production.
-- Cron locks live in the cron user's home (`~/.hostedai-locks/`) or `HOSTEDAI_LOCK_DIR`, never in the shared `/tmp`, and the lock directory must be a private (0700) directory owned by the cron user, otherwise the cron aborts. Another local user can no longer pre-create it to stop billing. The monthly cron now takes its own lock, so overlapping runs (a Plesk task and a system cron) cannot raise duplicate invoices.
-- `deploy.sh` now really backs up the files it replaces (it reported every file as "new" when the docroot was not readable without sudo) and sets their owner to the WHMCS site user.
+### Security
+- **Single sign-on is bound to the provisioned identity.** The client-area Login button
+  now signs in the hosted·ai user that was linked to the service at provisioning, and
+  stays in the scope of that service's team (`POST /login-link`, platform 3.0+).
+  Previously it followed the client's WHMCS profile email, which clients can edit.
+  - On platforms before 3.0, `/create-otl` is used only after the module confirms that
+    the user is an active member of the team.
+  - Existing services are linked on their first Login click, to the team member who
+    was created together with the team, when that member's email matches the client's.
+- **Linking existing hosted·ai accounts requires proof of ownership.** When the client's
+  email already belongs to a hosted·ai account, provisioning links it only if the
+  client's WHMCS email is verified, or the same account is already linked to another of
+  their services. Otherwise provisioning stops with a clear message and the new team is
+  removed. A failed removal is retried by the hourly cron.
+- **Sub-users and services moving between clients.** WHMCS sub-users need the *Perform
+  Single Sign-On* permission to use Login. A service moved to another client must have
+  its hosted·ai identity re-assigned by an admin before Login works.
+- **Login endpoint hardening.** The endpoint requires the session CSRF token, and the
+  fallback login URL comes from the product configuration.
+- **Safer API calls and logs.**
+  - API requests no longer follow HTTP redirects, so the API key is only sent to the
+    configured host.
+  - Login tokens and passwords are masked in the WHMCS module log.
+  - Client-area templates escape all dynamic values, and error pages show a generic
+    message.
+- **Least-privilege crons.** Both crons now run as a non-root account and refuse to
+  start as root. Their locks live in a private directory of the cron user (`0700`),
+  never in the shared `/tmp`. The monthly cron also takes a lock, so overlapping
+  schedules cannot raise duplicate invoices.
 
 ### Fixed
-- **A failed suspend left the team running and unbilled.** Both crons set `suspended_reason` and logged "Suspended" even when `ModuleSuspend` failed. For prepaid services, `balance_zero` then stopped hourly billing while the team kept running, and the suspend was never retried. Both crons now record a suspend or terminate only after it succeeds; a failure is logged and retried on the next run. The `InvoicePaid` hook keeps `balance_zero` when `ModuleUnsuspend` fails, so the next payment retries.
+- **Suspend and terminate failures are retried.** If the platform rejected a suspend or
+  terminate, the crons previously recorded it as done. For prepaid services this could
+  pause hourly billing while the team kept running. Both crons now record the action
+  only after the platform confirms it, and retry on the next run. The `InvoicePaid` hook
+  keeps the service flagged when unsuspend fails, so the next payment retries.
+- **`deploy.sh` takes real backups and sets the right owner.** It now backs up every file
+  it replaces. Deployed files get the owner of the WHMCS code (`init.php`), never a
+  web-server account.
+
+### Upgrade notes
+1. Run both crons as a **non-root** account that can read WHMCS, normally the WHMCS site
+   user. From the root crontab, use `runuser -u <cron-user> -- php …`. Started as root,
+   the crons exit with `refusing to run as root`.
+2. Turn on **Email Verification** in WHMCS (General Settings → Security).
+3. Make sure the module, cron and hook files belong to the site user, not `www-data`
+   (`deploy.sh` does this), and remove the old lock directory: `rm -rf /tmp/hostedai-*`.
+
+Recommended:
+- Give *Perform Single Sign-On* to the sub-users who should use Login.
+- Restrict the module's API key to the WHMCS server IP.
+
+The module creates its new tables and columns automatically (`mod_hostedai_identity`,
+`mod_hostedai_cleanup`, `mod_hostdaiteam_details.hai_email`). No manual migration is
+needed, and downgrading leaves them unused.
 
 ## [3.0.0] - 2026-12-04
 
