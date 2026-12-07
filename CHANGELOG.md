@@ -6,7 +6,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-> Security hardening release, proposed as **3.0.1**. It is the outcome of an internal
+## [3.0.1] - 2026-12-07
+
+> Security hardening release. It is the outcome of an internal
 > security review of the module (December 2026). It tightens how client single sign-on
 > identifies the hosted·ai user, how billing reacts to platform errors, and how the
 > crons run on the server. **Three upgrade steps** are required; see

@@ -8,7 +8,7 @@ if (!defined("WHMCS")) {
     die("This file cannot be accessed directly");
 }
 
-define('HOSTEDAI_MODULE_VERSION', '3.0.0');
+define('HOSTEDAI_MODULE_VERSION', '3.0.1');
 
 function hostedai_MetaData()
 {
