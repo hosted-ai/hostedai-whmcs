@@ -66,7 +66,7 @@ service's custom fields.
 | ionCube Loader | Required | Match the loader to your PHP version, and enable it for the **CLI** SAPI too — the cron runs under CLI, not only the web server. |
 | MySQL / MariaDB | 5.7 / 10.3 | Module creates its own table on first use |
 | hosted·ai API | Platform 3.0 (Dione) recommended | API token of a **full administrator**. The Login button uses `POST /login-link` (3.0+); older platforms fall back to `/create-otl` with a team-membership check. Restrict the key to the WHMCS server's IP (API key IP whitelist). |
-| WHMCS email verification | Recommended | Needed so a client who **already has** a hosted·ai account can link it on their first order (see [Client Login](#client-login-single-sign-on)). |
+| WHMCS email verification | **Required** | Turn on *Email Verification* (Configuration → System Settings → General Settings → **Security**). A client who **already has** a hosted·ai account can link it on their first order only with a verified email (see [Client Login](#client-login-single-sign-on)). |
 | Cron access | — | Crontab of the **WHMCS site user** (never root) — see [Register cron jobs](#2-register-cron-jobs) |
 
 ---
@@ -467,9 +467,9 @@ security audit (see `CHANGELOG.md`). After deploying the files:
    user, not `www-data`:
    `chown -R <site-user>:<group> <whmcs>/modules/servers/hostedai <whmcs>/crons/hostedai_*.php <whmcs>/includes/hooks/hostedai_wallet.php`.
    `deploy.sh` does this on every deploy from now on.
-4. **Enable WHMCS email verification** (the *Email Verification* option in WHMCS
-   General Settings) if clients who already have a hosted·ai account buy through WHMCS.
-   Without a verified email, ordering with an existing hosted·ai email is refused.
+4. **Enable WHMCS email verification**: Configuration → System Settings → General
+   Settings → **Security** → *Email Verification*. Without a verified email, ordering
+   with an email that already has a hosted·ai account is refused.
 5. **Review sub-user permissions.** WHMCS sub-users now need *Perform Single Sign-On*
    to use the Login button.
 6. **Restrict the API key** to the WHMCS server's IP in the hosted·ai admin panel.
