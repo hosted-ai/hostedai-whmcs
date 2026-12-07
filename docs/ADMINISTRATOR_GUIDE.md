@@ -92,9 +92,10 @@ Run from the repo root:
 
 On first run, every tracked `.php/.tpl/.css/.js/.svg/.png` file is deployed (module
 code, templates, asset icons and logo). Subsequent runs deploy only files changed
-since the last deploy. Deployed files are set to `644` and owned by the WHMCS site user
-(the owner of `init.php`), never by the web-server user; the previous version of every
-replaced file is backed up on the server. The script
+since the last deploy. Deployed files are set to `644` and get the owner of `init.php`
+(the site user, or root where WHMCS code is root-owned); the previous version of every
+replaced file is backed up on the server. If `init.php` belongs to the web-server account
+(`www-data`, `apache`, …) the script refuses — set `WHMCS_FILE_OWNER=user:group` instead. The script
 covers the module directory (`modules/servers/hostedai/`), the hook file
 (`includes/hooks/hostedai_wallet.php`), and both cron scripts in a single step.
 

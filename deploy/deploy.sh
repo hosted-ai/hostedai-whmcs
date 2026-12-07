@@ -141,13 +141,19 @@ echo "╚═══════════════════════�
 # Create backup and tmp dirs in one round-trip
 ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "mkdir -p ${BACKUP_DIR} ${TMP_DIR}"
 
-# Deployed files belong to the WHMCS site user (owner of init.php), never to the web server
-# user: crons run the module code, so it must not be writable by www-data.
-SITE_OWNER=$(ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo stat -c '%U:%G' ${REMOTE_ROOT}/init.php")
-if [[ -z "${SITE_OWNER}" || "${SITE_OWNER}" == root:* ]]; then
-    echo "Error: could not determine the WHMCS site owner from ${REMOTE_ROOT}/init.php (got '${SITE_OWNER}')" >&2
-    exit 1
-fi
+# Deployed files take the owner of the WHMCS code (init.php): the site user on Plesk/cPanel,
+# or root on installs where application code is root-owned. Never a web-server account —
+# the crons run this code, so the PHP worker must not be able to modify it.
+# Override with WHMCS_FILE_OWNER=user:group.
+SITE_OWNER="${WHMCS_FILE_OWNER:-$(ssh "${SSH_OPTS[@]}" "${SSH_HOST}" "sudo stat -c '%U:%G' ${REMOTE_ROOT}/init.php")}"
+case "${SITE_OWNER%%:*}" in
+    "" )
+        echo "Error: could not determine the owner of ${REMOTE_ROOT}/init.php" >&2; exit 1 ;;
+    www-data|apache|nginx|nobody|httpd|wwwrun|_www )
+        echo "Error: ${REMOTE_ROOT}/init.php is owned by web-server account '${SITE_OWNER}'." >&2
+        echo "       Refusing to give it the module code. Set WHMCS_FILE_OWNER=user:group (e.g. root:root)." >&2
+        exit 1 ;;
+esac
 
 for FILE in "${FILES[@]}"; do
     if [ ! -f "${FILE}" ]; then
