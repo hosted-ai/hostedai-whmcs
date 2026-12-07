@@ -103,9 +103,17 @@ To list available backups and roll back: `./deploy/rollback.sh`
 
 ### 2. Register cron jobs
 
-Run both crons as the **WHMCS site user** (the owner of `init.php`) — in that user's
-crontab, or a Plesk / cPanel scheduled task of the WHMCS site. Replace the PHP binary
-path and WHMCS root to match your environment.
+Run both crons as a **non-root account that can read the WHMCS files** (including
+`configuration.php`):
+
+- Plesk / cPanel and similar: the **WHMCS site user** (the owner of `init.php`) — its
+  crontab or a scheduled task of the WHMCS site.
+- Installs where the WHMCS code is **root-owned**: the PHP worker account (e.g.
+  `www-data`) or a dedicated account. It must not be root. The code stays root-owned,
+  so that account still cannot modify it. If the account has no writable home
+  directory, set `HOSTEDAI_LOCK_DIR` to a directory it owns (mode 0700).
+
+Replace the PHP binary path and WHMCS root to match your environment.
 
 ```cron
 # Monthly billing — runs on the 1st of each month at midnight
@@ -115,12 +123,13 @@ path and WHMCS root to match your environment.
 0 * * * * /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_hourly_cron.php
 ```
 
-If the entries must live in the **root** crontab, drop privileges explicitly and log to
-a root-owned directory (create it once: `mkdir -m 755 /var/log/hostedai`):
+If the entries must live in the **root** crontab, drop privileges explicitly to that
+non-root `<cron-user>` and log to a root-owned directory (create it once:
+`mkdir -m 755 /var/log/hostedai`):
 
 ```cron
-0 0 1 * * runuser -u <site-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_cron.php >> /var/log/hostedai/monthly.log 2>&1
-0 * * * * runuser -u <site-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_hourly_cron.php >> /var/log/hostedai/hourly.log 2>&1
+0 0 1 * * runuser -u <cron-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_cron.php >> /var/log/hostedai/monthly.log 2>&1
+0 * * * * runuser -u <cron-user> -- /usr/bin/php8.3 /var/www/whmcs/crons/hostedai_hourly_cron.php >> /var/log/hostedai/hourly.log 2>&1
 ```
 
 > **Never run the crons as root.** They load WHMCS code that the web user can modify,
