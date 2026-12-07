@@ -406,11 +406,12 @@ function hostedai_CreateAccount(array $params)
         if ($identity !== true) {
             logActivity("hostedai CreateAccount: service {$serviceId} refused — {$identity}; removing team {$teamId}");
             // Suspend first so nobody can use the team even if the delete fails.
-            $helper->suspendHostedaiTeam($teamId);
-            $deleted = $helper->terminateHostedaiTeam($teamId);
+            $suspended = ($helper->suspendHostedaiTeam($teamId)['httpcode'] ?? 0) == 200;
+            $deleted   = $helper->terminateHostedaiTeam($teamId);
             if (($deleted['httpcode'] ?? 0) != 200) {
-                logActivity("hostedai CreateAccount: ORPHAN team {$teamId} (service {$serviceId}) could not be "
-                    . "deleted (HTTP " . (int) ($deleted['httpcode'] ?? 0) . "); it is suspended — remove it manually");
+                logActivity("hostedai CreateAccount: ORPHAN " . ($suspended ? "suspended" : "ACTIVE")
+                    . " team {$teamId} (service {$serviceId}) could not be deleted (HTTP "
+                    . (int) ($deleted['httpcode'] ?? 0) . ") — suspend and remove it manually");
             }
             return 'Provisioning refused: this email already belongs to a hosted·ai account. '
                 . 'Verify the email address in WHMCS, or ask support to link the account.';

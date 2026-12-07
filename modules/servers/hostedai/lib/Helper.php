@@ -1126,8 +1126,8 @@ class Helper
     public function checkProvisionedIdentity($teamId, $email, $clientId, $serviceId)
     {
         $team    = $this->getTeamDetail($teamId);
-        $created = strtotime((string) ($team['result']->team->created_at ?? ''));
-        if (($team['httpcode'] ?? 0) != 200 || !$created) {
+        $created = self::preciseTime($team['result']->team->created_at ?? '');
+        if (($team['httpcode'] ?? 0) != 200 || $created === null) {
             return 'could not read the new team';
         }
         $member = null;
@@ -1137,12 +1137,12 @@ class Helper
                 break;
             }
         }
-        $userCreated = $member ? strtotime((string) ($member->user->created_at ?? '')) : false;
-        if (!$userCreated) {
+        $userCreated = $member ? self::preciseTime($member->user->created_at ?? '') : null;
+        if ($userCreated === null) {
             return 'could not read the team member';
         }
         // Created by this provisioning: the platform creates the user with the team, never
-        // earlier (second resolution; an account that predates the team is someone else's).
+        // earlier (microsecond resolution; an account that predates the team is someone else's).
         if ($userCreated >= $created) {
             return true;
         }
@@ -1152,14 +1152,31 @@ class Helper
         return 'existing hosted·ai account for this email, ownership not proven';
     }
 
-    /** Has the WHMCS client proven they own $email? (see checkProvisionedIdentity) */
+    /** Timestamp as float seconds incl. fraction, or null if unparsable. */
+    public static function preciseTime($value)
+    {
+        try {
+            $dt = new \DateTimeImmutable((string) $value);
+        } catch (\Exception $e) {
+            return null;
+        }
+        return (float) $dt->format('U.u');
+    }
+
+    /**
+     * Has the WHMCS client proven they own $email? (see checkProvisionedIdentity) A prior
+     * binding counts only on the same hosted·ai server: identities are per platform.
+     */
     public function clientOwnsEmail($clientId, $email, $exceptServiceId = 0)
     {
         if (Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
+            $serverId = Capsule::table('tblhosting')->where('id', $exceptServiceId)->value('server');
             $bound = Capsule::table('mod_hostdaiteam_details')
-                ->where('uid', $clientId)
-                ->where('sid', '!=', $exceptServiceId)
-                ->whereRaw('LOWER(hai_email) = ?', [strtolower($email)])
+                ->join('tblhosting', 'tblhosting.id', '=', 'mod_hostdaiteam_details.sid')
+                ->where('mod_hostdaiteam_details.uid', $clientId)
+                ->where('mod_hostdaiteam_details.sid', '!=', $exceptServiceId)
+                ->where('tblhosting.server', $serverId)
+                ->whereRaw('LOWER(mod_hostdaiteam_details.hai_email) = ?', [strtolower($email)])
                 ->exists();
             if ($bound) {
                 return true;
