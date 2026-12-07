@@ -1038,7 +1038,6 @@ function hostedai_ClientArea(array $params)
                             'resourcesData' => $resourceOverviewData,
                             'loginURL' => $loginURL,
                             'serviceId' => $params['serviceid'],
-                            'userEmail' => $params['clientsdetails']['email'],
                             'assets' => $assets,
                             'LANG' => $_ADDONLANG
                         ), $walletVars),

@@ -1307,6 +1307,14 @@ class Helper
         return '';
     }
 
+    /** Abort a cron run: activity log (WHMCS admin) and stderr (cron log / cron mail). */
+    private static function cronFail($message)
+    {
+        logActivity($message);
+        fwrite(STDERR, $message . PHP_EOL);
+        exit(1);
+    }
+
     /**
      * Exclusive, non-blocking lock for a cron run; exits the process when another run holds
      * it (0) or the lock cannot be trusted (1). The lock directory is per install and must be
@@ -1319,9 +1327,8 @@ class Helper
     {
         $lockDir = self::cronLockDir();
         if ($lockDir === '') {
-            logActivity("{$label}: ERROR — no private lock directory: the cron user's home is not "
+            self::cronFail("{$label}: ERROR — no private lock directory: the cron user's home is not "
                 . "writable. Set HOSTEDAI_LOCK_DIR to a directory owned by this user; aborting.");
-            exit(1);
         }
         if (!is_dir($lockDir)) {
             @mkdir($lockDir, 0700, true);
@@ -1332,15 +1339,13 @@ class Helper
             && ($owner === null || fileowner($lockDir) === $owner)
             && (fileperms($lockDir) & 0077) === 0;
         if (!$trusted) {
-            logActivity("{$label}: ERROR — lock directory {$lockDir} is not a private directory owned by this "
+            self::cronFail("{$label}: ERROR — lock directory {$lockDir} is not a private directory owned by this "
                 . "user; aborting. Remove it and let the cron recreate it.");
-            exit(1);
         }
         $lockFile = $lockDir . '/' . $name . '.lock';
         $lockFd   = @fopen($lockFile, 'c');
         if (!$lockFd) {
-            logActivity("{$label}: ERROR — cannot open lock file {$lockFile}; aborting to avoid unguarded billing.");
-            exit(1);
+            self::cronFail("{$label}: ERROR — cannot open lock file {$lockFile}; aborting to avoid unguarded billing.");
         }
         if (!flock($lockFd, LOCK_EX | LOCK_NB)) {
             logActivity("{$label}: another instance is running, exiting.");
@@ -1397,6 +1402,25 @@ class Helper
                             return true;
                         }
                     }
+                }
+            }
+        }
+        // Services provisioned before identity binding existed: the member created together
+        // with that team (see provisionedMember) is the client's own account.
+        if ($haiUserId !== '' && $haiUserId !== null) {
+            $legacyTeams = Capsule::table('mod_hostdaiteam_details')
+                ->join('tblhosting', 'tblhosting.id', '=', 'mod_hostdaiteam_details.sid')
+                ->where('mod_hostdaiteam_details.uid', $clientId)
+                ->where('mod_hostdaiteam_details.sid', '!=', $exceptServiceId)
+                ->where('tblhosting.server', $serverId)
+                ->where(function ($q) {
+                    $q->whereNull('mod_hostdaiteam_details.hai_email')->orWhere('mod_hostdaiteam_details.hai_email', '');
+                })
+                ->pluck('mod_hostdaiteam_details.teamid');
+            foreach ($legacyTeams as $legacyTeam) {
+                $m = $this->provisionedMember($legacyTeam);
+                if ($m && (string) ($m->user->id ?? '') === (string) $haiUserId) {
+                    return true;
                 }
             }
         }

@@ -278,7 +278,11 @@ try {
                     $why = $walletInsufficient
                         ? "wallet \${$balance} cannot cover the hourly charge"
                         : "balance \${$balance} ≤ threshold \${$minBalance}";
-                    $suspend = $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
+                    // Already suspended in WHMCS (admin / dunning): just record the reason.
+                    $whmcsStatus = Capsule::table('tblhosting')->where('id', $team->sid)->value('domainstatus');
+                    $suspend = $whmcsStatus === 'Suspended'
+                        ? ['result' => 'success']
+                        : $helper->suspendTerminate_service($team->sid, $team->pid, 'ModuleSuspend');
                     if (($suspend['result'] ?? '') === 'success') {
                         Capsule::table('mod_hostdaiteam_details')
                             ->where('sid', $team->sid)

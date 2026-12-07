@@ -52,7 +52,12 @@ add_hook('InvoicePaid', 1, function ($vars) {
             : 1.00;
 
         if ($balance > $minBalance) {
-            $res = localAPI('ModuleUnsuspend', ['accountid' => $service->sid]);
+            // Already running (e.g. an admin unsuspended it): only the stale flag needs clearing,
+            // otherwise the hourly cron would keep skipping a running service.
+            $status = Capsule::table('tblhosting')->where('id', $service->sid)->value('domainstatus');
+            $res    = $status === 'Suspended'
+                ? localAPI('ModuleUnsuspend', ['accountid' => $service->sid])
+                : ['result' => 'success'];
             if (($res['result'] ?? '') !== 'success') {
                 // Keep 'balance_zero' so the next payment retries; clearing it would strand the service.
                 logActivity("hostedai: Auto-unsuspend FAILED for service {$service->sid} after top-up: "
