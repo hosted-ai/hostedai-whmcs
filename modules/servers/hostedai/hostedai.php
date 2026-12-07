@@ -398,6 +398,24 @@ function hostedai_CreateAccount(array $params)
         $billingMode = $params['configoption10'] ?: 'monthly';
         $helper->ensureWalletColumns();
 
+        // POST /team silently adds an EXISTING hosted·ai user with this email as an active
+        // team_admin. A client could register in WHMCS with someone else's email and get a
+        // sign-in as that person, so an existing account is linked only when this client has
+        // proven they own the email. Otherwise the new team is removed again.
+        $identity = $helper->checkProvisionedIdentity($teamId, $email, $userId, $serviceId);
+        if ($identity !== true) {
+            logActivity("hostedai CreateAccount: service {$serviceId} refused — {$identity}; removing team {$teamId}");
+            // Suspend first so nobody can use the team even if the delete fails.
+            $helper->suspendHostedaiTeam($teamId);
+            $deleted = $helper->terminateHostedaiTeam($teamId);
+            if (($deleted['httpcode'] ?? 0) != 200) {
+                logActivity("hostedai CreateAccount: ORPHAN team {$teamId} (service {$serviceId}) could not be "
+                    . "deleted (HTTP " . (int) ($deleted['httpcode'] ?? 0) . "); it is suspended — remove it manually");
+            }
+            return 'Provisioning refused: this email already belongs to a hosted·ai account. '
+                . 'Verify the email address in WHMCS, or ask support to link the account.';
+        }
+
         // Record the team linkage in WHMCS. The team already exists upstream at
         // this point, so if either local write fails we remove it — leaving an
         // orphaned hosted·ai team while reporting success would cause a duplicate

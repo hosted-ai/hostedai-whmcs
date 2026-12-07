@@ -110,6 +110,20 @@ function generateOTL()
             return;
         }
 
+        // ── 3b. WHMCS sub-users need the "Perform Single Sign-On" permission ─
+        // The ownership check above sees the client account, not the signed-in WHMCS user;
+        // a sub-user limited to e.g. invoices must not get the owner's hosted·ai sign-in.
+        if (!hostedaiUserMaySso((int) $service->userid)) {
+            http_response_code(403);
+            logActivity("hostedai OTL: user without SSO permission on client {$service->userid} "
+                . "requested a login link for service {$serviceId} — denied");
+            echo json_encode([
+                'success' => false,
+                'message' => 'You do not have permission to sign in to this service.',
+            ]);
+            return;
+        }
+
         $product = Capsule::table('tblproducts')->where('id', $service->packageid)->first();
         if ($product && !empty($product->configoption7)) {
             $staticLoginUrl = $product->configoption7;
@@ -211,4 +225,34 @@ function generateOTL()
             'fallback_url' => $staticLoginUrl,
         ]);
     }
+}
+
+/**
+ * May the signed-in WHMCS user sign in to this client's services? Account owner, an admin
+ * using "Login as Client", or a sub-user granted "productsso". WHMCS < 8 has no sub-users.
+ */
+function hostedaiUserMaySso($clientId)
+{
+    if (!class_exists('\\WHMCS\\Authentication\\CurrentUser')) {
+        return true;
+    }
+    $current = new \WHMCS\Authentication\CurrentUser();
+    if ($current->isMasqueradingAdmin()) {
+        return true;
+    }
+    $user = $current->user();
+    if (!$user) {
+        return false;
+    }
+    $link = Capsule::table('tblusers_clients')
+        ->where('auth_user_id', $user->id)
+        ->where('client_id', $clientId)
+        ->first();
+    if (!$link) {
+        return false;
+    }
+    if ((int) $link->owner === 1) {
+        return true;
+    }
+    return in_array('productsso', array_map('trim', explode(',', (string) $link->permissions)), true);
 }

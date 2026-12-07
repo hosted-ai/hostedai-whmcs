@@ -1115,6 +1115,69 @@ class Helper
         return count($matches) === 1 ? (string) $matches[0] : '';
     }
 
+    /**
+     * After CreateAccount's POST /team: true if $email may be bound to this service, else
+     * the reason (string). A member whose user account predates the team is an EXISTING
+     * hosted·ai account the platform attached without consent; it is accepted only when the
+     * WHMCS client proved ownership of the email (another of their services is already bound
+     * to it, or the account owner's WHMCS login email is verified). Fails closed when the
+     * platform response cannot be read.
+     */
+    public function checkProvisionedIdentity($teamId, $email, $clientId, $serviceId)
+    {
+        $team    = $this->getTeamDetail($teamId);
+        $created = strtotime((string) ($team['result']->team->created_at ?? ''));
+        if (($team['httpcode'] ?? 0) != 200 || !$created) {
+            return 'could not read the new team';
+        }
+        $member = null;
+        foreach ($this->getAllTeamMembers($teamId) ?? [] as $m) {
+            if (strcasecmp($m->user->email ?? '', $email) === 0) {
+                $member = $m;
+                break;
+            }
+        }
+        $userCreated = $member ? strtotime((string) ($member->user->created_at ?? '')) : false;
+        if (!$userCreated) {
+            return 'could not read the team member';
+        }
+        // Created by this provisioning: the platform creates the user with the team, never
+        // earlier (second resolution; an account that predates the team is someone else's).
+        if ($userCreated >= $created) {
+            return true;
+        }
+        if ($this->clientOwnsEmail($clientId, $email, $serviceId)) {
+            return true;
+        }
+        return 'existing hosted·ai account for this email, ownership not proven';
+    }
+
+    /** Has the WHMCS client proven they own $email? (see checkProvisionedIdentity) */
+    public function clientOwnsEmail($clientId, $email, $exceptServiceId = 0)
+    {
+        if (Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
+            $bound = Capsule::table('mod_hostdaiteam_details')
+                ->where('uid', $clientId)
+                ->where('sid', '!=', $exceptServiceId)
+                ->whereRaw('LOWER(hai_email) = ?', [strtolower($email)])
+                ->exists();
+            if ($bound) {
+                return true;
+            }
+        }
+        if (Capsule::schema()->hasTable('tblusers_clients')
+            && Capsule::schema()->hasColumn('tblusers', 'email_verified_at')) {
+            return Capsule::table('tblusers')
+                ->join('tblusers_clients', 'tblusers.id', '=', 'tblusers_clients.auth_user_id')
+                ->where('tblusers_clients.client_id', $clientId)
+                ->where('tblusers_clients.owner', 1)
+                ->whereRaw('LOWER(tblusers.email) = ?', [strtolower($email)])
+                ->whereNotNull('tblusers.email_verified_at')
+                ->exists();
+        }
+        return false;
+    }
+
     /** team_id custom-field value of a service ('' if unset). */
     public function getServiceTeamId($serviceId, $productId)
     {
