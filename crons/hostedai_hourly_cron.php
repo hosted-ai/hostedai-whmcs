@@ -72,9 +72,6 @@ try {
     // Ensure wallet columns exist before querying the table (idempotent ALTER TABLE guards).
     $helper->ensureWalletColumns();
 
-    // Teams a refused provisioning could not delete: retry until the platform confirms.
-    Helper::processCleanupQueue();
-
     $teams = Capsule::table('mod_hostdaiteam_details')
         ->where('billing_mode', 'prepaid')
         ->get();
@@ -315,6 +312,10 @@ try {
             }
         }
     }
+
+    // Teams a refused provisioning could not delete: retry until the platform confirms.
+    // Runs after billing and is bounded, so an unreachable server cannot delay billing.
+    Helper::processCleanupQueue();
 
     logActivity("HostedAI Hourly Cron completed on " . date('Y-m-d H:i:s'));
 

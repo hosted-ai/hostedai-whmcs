@@ -1160,14 +1160,21 @@ class Helper
     {
         try {
             if (!Capsule::schema()->hasTable('mod_hostedai_cleanup')) {
-                Capsule::schema()->create('mod_hostedai_cleanup', function ($table) {
-                    $table->increments('id');
-                    $table->string('teamid');
-                    $table->integer('server_id');
-                    $table->integer('sid');
-                    $table->integer('attempts')->default(0);
-                    $table->timestamps();
-                });
+                try {
+                    Capsule::schema()->create('mod_hostedai_cleanup', function ($table) {
+                        $table->increments('id');
+                        $table->string('teamid');
+                        $table->integer('server_id');
+                        $table->integer('sid');
+                        $table->integer('attempts')->default(0);
+                        $table->timestamps();
+                    });
+                } catch (\Exception $e) {
+                    // A concurrent request created it first; the insert below still applies.
+                    if (!Capsule::schema()->hasTable('mod_hostedai_cleanup')) {
+                        throw $e;
+                    }
+                }
             }
             Capsule::table('mod_hostedai_cleanup')->insert([
                 'teamid' => $teamId, 'server_id' => (int) $serverId, 'sid' => (int) $serviceId,
@@ -1180,13 +1187,22 @@ class Helper
         }
     }
 
-    /** Retry queued team removals; a row is dropped once the team is deleted or gone (404). */
-    public static function processCleanupQueue()
+    /**
+     * Retry queued team removals; a row is dropped once the team is deleted or gone (404).
+     * Bounded per run (oldest-attempted first) so a dead server cannot hold the cron lock.
+     */
+    public static function processCleanupQueue($maxRows = 20, $maxSeconds = 120)
     {
         if (!Capsule::schema()->hasTable('mod_hostedai_cleanup')) {
             return;
         }
-        foreach (Capsule::table('mod_hostedai_cleanup')->get() as $row) {
+        $deadline = time() + $maxSeconds;
+        $rows = Capsule::table('mod_hostedai_cleanup')->orderBy('updated_at')->limit($maxRows)->get();
+        foreach ($rows as $row) {
+            if (time() >= $deadline) {
+                logActivity('hostedai cleanup: time budget used — remaining teams retried next run');
+                break;
+            }
             $server = Capsule::table('tblservers')->where('id', $row->server_id)->first();
             if (!$server) {
                 logActivity("hostedai cleanup: server {$row->server_id} for team {$row->teamid} not found — remove it manually");
