@@ -1152,11 +1152,71 @@ class Helper
         return 'existing hosted·ai account for this email, ownership not proven';
     }
 
+    /**
+     * Remember a team whose removal could not be confirmed (CreateAccount refusal), so the
+     * hourly cron keeps retrying suspend + delete until the platform confirms it.
+     */
+    public function queueTeamCleanup($teamId, $serverId, $serviceId)
+    {
+        try {
+            if (!Capsule::schema()->hasTable('mod_hostedai_cleanup')) {
+                Capsule::schema()->create('mod_hostedai_cleanup', function ($table) {
+                    $table->increments('id');
+                    $table->string('teamid');
+                    $table->integer('server_id');
+                    $table->integer('sid');
+                    $table->integer('attempts')->default(0);
+                    $table->timestamps();
+                });
+            }
+            Capsule::table('mod_hostedai_cleanup')->insert([
+                'teamid' => $teamId, 'server_id' => (int) $serverId, 'sid' => (int) $serviceId,
+                'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+            ]);
+            return true;
+        } catch (\Exception $e) {
+            logActivity('hostedai: could not queue cleanup of team ' . $teamId . ': ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /** Retry queued team removals; a row is dropped once the team is deleted or gone (404). */
+    public static function processCleanupQueue()
+    {
+        if (!Capsule::schema()->hasTable('mod_hostedai_cleanup')) {
+            return;
+        }
+        foreach (Capsule::table('mod_hostedai_cleanup')->get() as $row) {
+            $server = Capsule::table('tblservers')->where('id', $row->server_id)->first();
+            if (!$server) {
+                logActivity("hostedai cleanup: server {$row->server_id} for team {$row->teamid} not found — remove it manually");
+                continue;
+            }
+            $h = new self(['serverhostname' => $server->hostname, 'serverpassword' => decrypt($server->password)]);
+            $h->suspendHostedaiTeam($row->teamid);
+            $code = (int) ($h->terminateHostedaiTeam($row->teamid)['httpcode'] ?? 0);
+            if ($code === 200 || $code === 404) {
+                Capsule::table('mod_hostedai_cleanup')->where('id', $row->id)->delete();
+                logActivity("hostedai cleanup: team {$row->teamid} (service {$row->sid}) removed (HTTP {$code})");
+            } else {
+                Capsule::table('mod_hostedai_cleanup')->where('id', $row->id)
+                    ->update(['attempts' => $row->attempts + 1, 'updated_at' => date('Y-m-d H:i:s')]);
+                logActivity("hostedai cleanup: team {$row->teamid} still not removed (HTTP {$code}, attempt "
+                    . ($row->attempts + 1) . ")");
+            }
+        }
+    }
+
     /** Timestamp as float seconds incl. fraction, or null if unparsable. */
     public static function preciseTime($value)
     {
+        // Only an absolute date-time: '' or 'now' would otherwise parse as the current time.
+        $value = trim((string) $value);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/', $value)) {
+            return null;
+        }
         try {
-            $dt = new \DateTimeImmutable((string) $value);
+            $dt = new \DateTimeImmutable($value);
         } catch (\Exception $e) {
             return null;
         }

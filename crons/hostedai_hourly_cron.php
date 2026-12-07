@@ -72,6 +72,9 @@ try {
     // Ensure wallet columns exist before querying the table (idempotent ALTER TABLE guards).
     $helper->ensureWalletColumns();
 
+    // Teams a refused provisioning could not delete: retry until the platform confirms.
+    Helper::processCleanupQueue();
+
     $teams = Capsule::table('mod_hostdaiteam_details')
         ->where('billing_mode', 'prepaid')
         ->get();

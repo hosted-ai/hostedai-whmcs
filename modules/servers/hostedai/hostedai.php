@@ -409,9 +409,11 @@ function hostedai_CreateAccount(array $params)
             $suspended = ($helper->suspendHostedaiTeam($teamId)['httpcode'] ?? 0) == 200;
             $deleted   = $helper->terminateHostedaiTeam($teamId);
             if (($deleted['httpcode'] ?? 0) != 200) {
-                logActivity("hostedai CreateAccount: ORPHAN " . ($suspended ? "suspended" : "ACTIVE")
-                    . " team {$teamId} (service {$serviceId}) could not be deleted (HTTP "
-                    . (int) ($deleted['httpcode'] ?? 0) . ") — suspend and remove it manually");
+                $queued = $helper->queueTeamCleanup($teamId, $params['serverid'] ?? 0, $serviceId);
+                logActivity("hostedai CreateAccount: team {$teamId} (service {$serviceId}, "
+                    . ($suspended ? "suspended" : "NOT suspended") . ") could not be deleted (HTTP "
+                    . (int) ($deleted['httpcode'] ?? 0) . ") — "
+                    . ($queued ? "queued; the hourly cron retries" : "ORPHAN: suspend and remove it manually"));
             }
             return 'Provisioning refused: this email already belongs to a hosted·ai account. '
                 . 'Verify the email address in WHMCS, or ask support to link the account.';
