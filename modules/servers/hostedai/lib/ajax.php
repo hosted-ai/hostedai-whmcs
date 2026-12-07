@@ -178,7 +178,8 @@ function generateOTL()
             // (the member created together with the team) and must also match the client's
             // email; anything else needs an admin to set hai_email.
             $clientEmail = (string) Capsule::table('tblclients')->where('id', $service->userid)->value('email');
-            $teamEmail   = $helper->provisionedMemberEmail($teamId);
+            $teamMember  = $helper->provisionedMember($teamId);
+            $teamEmail   = $teamMember ? (string) ($teamMember->user->email ?? '') : '';
             if ($teamEmail === '' || strcasecmp($teamEmail, $clientEmail) !== 0) {
                 logActivity("hostedai OTL: service {$serviceId} has no bound hosted·ai email and the client "
                     . "email does not match the team's original admin — refused; an admin must set "
@@ -201,7 +202,8 @@ function generateOTL()
                 // First successful legacy login: bind the verified team member's email.
                 Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)
                     ->update(['hai_email' => $loginEmail, 'updated_at' => date('Y-m-d H:i:s')]);
-                $helper->recordIdentity((int) $service->userid, (int) $service->server, $loginEmail);
+                $helper->recordIdentity((int) $service->userid, (int) $service->server, $loginEmail,
+                    isset($teamMember) && $teamMember ? (string) ($teamMember->user->id ?? '') : '');
             }
             echo json_encode([
                 'success' => true,

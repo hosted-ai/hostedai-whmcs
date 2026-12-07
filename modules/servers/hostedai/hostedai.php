@@ -418,7 +418,7 @@ function hostedai_CreateAccount(array $params)
             return 'Provisioning refused: this email already belongs to a hosted·ai account. '
                 . 'Verify the email address in WHMCS, or ask support to link the account.';
         }
-        $helper->recordIdentity($userId, $params['serverid'] ?? 0, $email);
+        $helper->recordIdentity($userId, $params['serverid'] ?? 0, $email, $helper->lastMemberId);
 
         // Record the team linkage in WHMCS. The team already exists upstream at
         // this point, so if either local write fails we remove it — leaving an

@@ -35,6 +35,8 @@ class Helper
     public $data = [];
     public $header = [];
     public $endPoint = '';
+    /** hosted·ai user id of the member examined by the last checkProvisionedIdentity(). */
+    public $lastMemberId = '';
     public function __construct($params = NULL)
     {
         global $whmcs;
@@ -1098,21 +1100,28 @@ class Helper
      * not. Both timestamps are set by the platform, not by the client. Returns '' unless
      * exactly one ACTIVE member matches (e.g. the original user left the team).
      */
-    public function provisionedMemberEmail($teamId, $windowSeconds = 10)
+    public function provisionedMember($teamId, $windowSeconds = 10)
     {
         $team = $this->getTeamDetail($teamId);
         $created = strtotime((string) ($team['result']->team->created_at ?? ''));
         if (($team['httpcode'] ?? 0) != 200 || !$created) {
-            return '';
+            return null;
         }
         $matches = [];
         foreach ($this->getAllTeamMembers($teamId) ?? [] as $m) {
             $invited = strtotime((string) ($m->invited_at ?? ''));
             if (($m->status ?? '') === 'active' && $invited && abs($invited - $created) <= $windowSeconds) {
-                $matches[] = $m->user->email ?? '';
+                $matches[] = $m;
             }
         }
-        return count($matches) === 1 ? (string) $matches[0] : '';
+        return count($matches) === 1 ? $matches[0] : null;
+    }
+
+    /** Email of provisionedMember() ('' if none). */
+    public function provisionedMemberEmail($teamId, $windowSeconds = 10)
+    {
+        $m = $this->provisionedMember($teamId, $windowSeconds);
+        return $m ? (string) ($m->user->email ?? '') : '';
     }
 
     /**
@@ -1137,6 +1146,7 @@ class Helper
                 break;
             }
         }
+        $this->lastMemberId = $member ? (string) ($member->user->id ?? '') : '';
         $userCreated = $member ? self::preciseTime($member->user->created_at ?? '') : null;
         if ($userCreated === null) {
             return 'could not read the team member';
@@ -1146,7 +1156,7 @@ class Helper
         if ($userCreated >= $created) {
             return true;
         }
-        if ($this->clientOwnsEmail($clientId, $email, $serviceId)) {
+        if ($this->clientOwnsEmail($clientId, $email, $serviceId, $this->lastMemberId)) {
             return true;
         }
         return 'existing hosted·ai account for this email, ownership not proven';
@@ -1231,7 +1241,7 @@ class Helper
      * their provisioning, or ownership proven). Kept independent of services, so a client who
      * terminates and orders again is still recognised.
      */
-    public function recordIdentity($clientId, $serverId, $email)
+    public function recordIdentity($clientId, $serverId, $email, $haiUserId = '')
     {
         try {
             if (!Capsule::schema()->hasTable('mod_hostedai_identity')) {
@@ -1241,6 +1251,7 @@ class Helper
                         $table->integer('uid');
                         $table->integer('server_id');
                         $table->string('email');
+                        $table->string('hai_user_id')->nullable();
                         $table->timestamps();
                     });
                 } catch (\Exception $e) {
@@ -1249,12 +1260,21 @@ class Helper
                     }
                 }
             }
+            if (!Capsule::schema()->hasColumn('mod_hostedai_identity', 'hai_user_id')) {
+                Capsule::schema()->table('mod_hostedai_identity', function ($table) {
+                    $table->string('hai_user_id')->nullable();
+                });
+            }
+            if ((string) $haiUserId === '') {
+                return;   // without the immutable upstream id the record could not be trusted later
+            }
             $exists = Capsule::table('mod_hostedai_identity')
                 ->where('uid', $clientId)->where('server_id', (int) $serverId)
-                ->whereRaw('LOWER(email) = ?', [strtolower($email)])->exists();
+                ->where('hai_user_id', $haiUserId)->exists();
             if (!$exists) {
                 Capsule::table('mod_hostedai_identity')->insert([
                     'uid' => (int) $clientId, 'server_id' => (int) $serverId, 'email' => $email,
+                    'hai_user_id' => (string) $haiUserId,
                     'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
                 ]);
             }
@@ -1321,26 +1341,34 @@ class Helper
      * Has the WHMCS client proven they own $email? (see checkProvisionedIdentity) A prior
      * binding counts only on the same hosted·ai server: identities are per platform.
      */
-    public function clientOwnsEmail($clientId, $email, $exceptServiceId = 0)
+    public function clientOwnsEmail($clientId, $email, $exceptServiceId = 0, $haiUserId = '')
     {
         $serverId = Capsule::table('tblhosting')->where('id', $exceptServiceId)->value('server');
-        // Proven earlier for this client on this server (survives service termination).
-        if (Capsule::schema()->hasTable('mod_hostedai_identity')
-            && Capsule::table('mod_hostedai_identity')
-                ->where('uid', $clientId)->where('server_id', (int) $serverId)
-                ->whereRaw('LOWER(email) = ?', [strtolower($email)])->exists()) {
-            return true;
-        }
-        if (Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
-            $bound = Capsule::table('mod_hostdaiteam_details')
-                ->join('tblhosting', 'tblhosting.id', '=', 'mod_hostdaiteam_details.sid')
-                ->where('mod_hostdaiteam_details.uid', $clientId)
-                ->where('mod_hostdaiteam_details.sid', '!=', $exceptServiceId)
-                ->where('tblhosting.server', $serverId)
-                ->whereRaw('LOWER(mod_hostdaiteam_details.hai_email) = ?', [strtolower($email)])
-                ->exists();
-            if ($bound) {
+        // A prior proof counts only for the SAME upstream user (an email can be re-used by a
+        // different account after a change or deletion), on the same server.
+        if ($haiUserId !== '' && $haiUserId !== null) {
+            if (Capsule::schema()->hasTable('mod_hostedai_identity')
+                && Capsule::schema()->hasColumn('mod_hostedai_identity', 'hai_user_id')
+                && Capsule::table('mod_hostedai_identity')
+                    ->where('uid', $clientId)->where('server_id', (int) $serverId)
+                    ->where('hai_user_id', $haiUserId)->exists()) {
                 return true;
+            }
+            if (Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
+                $bound = Capsule::table('mod_hostdaiteam_details')
+                    ->join('tblhosting', 'tblhosting.id', '=', 'mod_hostdaiteam_details.sid')
+                    ->where('mod_hostdaiteam_details.uid', $clientId)
+                    ->where('mod_hostdaiteam_details.sid', '!=', $exceptServiceId)
+                    ->where('tblhosting.server', $serverId)
+                    ->whereRaw('LOWER(mod_hostdaiteam_details.hai_email) = ?', [strtolower($email)])
+                    ->pluck('mod_hostdaiteam_details.teamid');
+                foreach ($bound as $boundTeam) {
+                    foreach ($this->getAllTeamMembers($boundTeam) ?? [] as $m) {
+                        if ((string) ($m->user->id ?? '') === (string) $haiUserId && ($m->status ?? '') === 'active') {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         if (Capsule::schema()->hasTable('tblusers_clients')

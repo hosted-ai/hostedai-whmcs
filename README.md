@@ -23,6 +23,11 @@ Navigate into the extracted folder:
 cd hostedai-whmcs
 ```
 
+> **Upgrading an existing install?** Follow the upgrade steps in the
+> [Administrator Guide](docs/ADMINISTRATOR_GUIDE.md#upgrading-to-this-release): the
+> crons must move off root, and the module files must belong to the WHMCS site user.
+> The guide's `deploy/deploy.sh` flow does the file part for you.
+
 Upload the cron scripts to the `<whmcs_dir>/crons/` directory on your server.
 `hostedai_cron.php` runs the monthly billing; `hostedai_hourly_cron.php` runs the
 prepaid (hourly wallet) billing — upload it too if you use prepaid mode.
@@ -44,6 +49,10 @@ Upload the `hostedai` folder to the `<whmcs_dir>/modules/servers/` directory on 
 ```plaintext example
 cp -rv modules/ /<whmcs_path>/
 ```
+
+Copy as (or `chown` afterwards to) the **WHMCS site user** — the owner of
+`<whmcs_path>/init.php` — so the web-server user (`www-data`) cannot modify the module or
+cron files.
 
 ```plaintext Expected Output
 # cp -rv modules/ ../
