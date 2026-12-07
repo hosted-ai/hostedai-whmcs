@@ -23,7 +23,7 @@ Navigate into the extracted folder:
 cd hostedai-whmcs
 ```
 
-> **Upgrading to 3.1.0?** See the [release notes](docs/release-notes/3.1.0.md) and follow the upgrade steps in the
+> **Upgrading to 3.0.1?** See the [release notes](docs/release-notes/3.0.1.md) and follow the upgrade steps in the
 > [Administrator Guide](docs/ADMINISTRATOR_GUIDE.md#upgrading-to-this-release): the
 > crons must move off root, and the module files must belong to the WHMCS site user.
 > The guide's `deploy/deploy.sh` flow does the file part for you.
