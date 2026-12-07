@@ -11,13 +11,16 @@ Integrate your WHMCS Billing platform with hosted·ai
 
 ## Uploading Module Files
 
-Download the `main.zip` file and SCP to your WHMCS server, or clone it directly from github with the following command from within your WHMCS web directory. To grab the latest version:
+Install a **released version**. `main` is the development branch and may contain unreleased
+changes. Download the source archive of the latest release from
+[Releases](https://github.com/hosted-ai/hostedai-whmcs/releases/latest) and copy it to your
+WHMCS server, or check out the release tag:
 
 ```plaintext git clone
- git clone https://github.com/hosted-ai/hostedai-whmcs.git
+git clone --branch v3.0.1 --depth 1 https://github.com/hosted-ai/hostedai-whmcs.git
 ```
 
-Navigate into the extracted folder:
+Replace `v3.0.1` with the latest tag. Then go into the extracted folder:
 
 ```plaintext
 cd hostedai-whmcs
