@@ -1226,6 +1226,43 @@ class Helper
         }
     }
 
+    /**
+     * Record that this WHMCS client owns $email on this hosted·ai server (account created by
+     * their provisioning, or ownership proven). Kept independent of services, so a client who
+     * terminates and orders again is still recognised.
+     */
+    public function recordIdentity($clientId, $serverId, $email)
+    {
+        try {
+            if (!Capsule::schema()->hasTable('mod_hostedai_identity')) {
+                try {
+                    Capsule::schema()->create('mod_hostedai_identity', function ($table) {
+                        $table->increments('id');
+                        $table->integer('uid');
+                        $table->integer('server_id');
+                        $table->string('email');
+                        $table->timestamps();
+                    });
+                } catch (\Exception $e) {
+                    if (!Capsule::schema()->hasTable('mod_hostedai_identity')) {
+                        throw $e;
+                    }
+                }
+            }
+            $exists = Capsule::table('mod_hostedai_identity')
+                ->where('uid', $clientId)->where('server_id', (int) $serverId)
+                ->whereRaw('LOWER(email) = ?', [strtolower($email)])->exists();
+            if (!$exists) {
+                Capsule::table('mod_hostedai_identity')->insert([
+                    'uid' => (int) $clientId, 'server_id' => (int) $serverId, 'email' => $email,
+                    'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+            }
+        } catch (\Exception $e) {
+            logActivity('hostedai: could not record identity for client ' . $clientId . ': ' . $e->getMessage());
+        }
+    }
+
     /** Timestamp as float seconds incl. fraction, or null if unparsable. */
     public static function preciseTime($value)
     {
@@ -1248,8 +1285,15 @@ class Helper
      */
     public function clientOwnsEmail($clientId, $email, $exceptServiceId = 0)
     {
+        $serverId = Capsule::table('tblhosting')->where('id', $exceptServiceId)->value('server');
+        // Proven earlier for this client on this server (survives service termination).
+        if (Capsule::schema()->hasTable('mod_hostedai_identity')
+            && Capsule::table('mod_hostedai_identity')
+                ->where('uid', $clientId)->where('server_id', (int) $serverId)
+                ->whereRaw('LOWER(email) = ?', [strtolower($email)])->exists()) {
+            return true;
+        }
         if (Capsule::schema()->hasColumn('mod_hostdaiteam_details', 'hai_email')) {
-            $serverId = Capsule::table('tblhosting')->where('id', $exceptServiceId)->value('server');
             $bound = Capsule::table('mod_hostdaiteam_details')
                 ->join('tblhosting', 'tblhosting.id', '=', 'mod_hostdaiteam_details.sid')
                 ->where('mod_hostdaiteam_details.uid', $clientId)

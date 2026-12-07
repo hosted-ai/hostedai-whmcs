@@ -201,6 +201,7 @@ function generateOTL()
                 // First successful legacy login: bind the verified team member's email.
                 Capsule::table('mod_hostdaiteam_details')->where('sid', $serviceId)
                     ->update(['hai_email' => $loginEmail, 'updated_at' => date('Y-m-d H:i:s')]);
+                $helper->recordIdentity((int) $service->userid, (int) $service->server, $loginEmail);
             }
             echo json_encode([
                 'success' => true,
